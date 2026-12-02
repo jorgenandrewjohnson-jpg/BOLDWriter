@@ -6,7 +6,7 @@ import Foundation
 struct PhysicalBookGeometry: Equatable {
     /// KDP calculator output for the verified 5.5 × 8.5 inch, 391-page,
     /// black-ink white-paper case laminate profile.
-    static let kdpMeasured391HardcoverLayout = KDPHardcoverLayout(
+    static let kdpRevelation391HardcoverLayout = KDPHardcoverLayout(
         canvasWidth: 13.644, canvasHeight: 9.917,
         trimWidth: 5.5, trimHeight: 8.5,
         spineWidth: 1.07, pageCount: 391

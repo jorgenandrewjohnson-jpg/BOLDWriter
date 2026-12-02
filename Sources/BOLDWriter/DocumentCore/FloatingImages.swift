@@ -100,7 +100,10 @@ struct FloatingImage: Codable, Equatable, Identifiable {
     enum Layer: String, Codable, CaseIterable { case behindText, inFrontOfText }
     /// Optional per-axis DrawingML reference frames. Nil retains BOLD Writer's
     /// historical semantics (page/margin anchor, or text-anchor-relative offset).
-    enum PositionReference: String, Codable, CaseIterable { case page, margins, anchor, paragraph, character, line }
+    enum PositionReference: String, Codable, CaseIterable {
+        case page, margins, leftMargin, rightMargin, topMargin, bottomMargin
+        case anchor, paragraph, character, line
+    }
     enum HorizontalAlignment: String, Codable, CaseIterable { case left, center, right }
     enum VerticalAlignment: String, Codable, CaseIterable { case top, center, bottom }
 
@@ -127,6 +130,10 @@ struct FloatingImage: Codable, Equatable, Identifiable {
     /// anchor-relative placement was introduced.
     var anchorOffsetX: Double? = nil
     var anchorOffsetY: Double? = nil
+    /// Missing in native books saved before physical column origins were
+    /// corrected. Those older text-relative X offsets included one extra
+    /// left margin; new records use the actual physical column origin.
+    var anchorCoordinateVersion: Int? = nil
     var horizontalPositionReference: PositionReference? = nil
     var verticalPositionReference: PositionReference? = nil
     /// DrawingML responsive alignment is stored separately from its text
@@ -138,6 +145,12 @@ struct FloatingImage: Codable, Equatable, Identifiable {
     var width: Double
     var height: Double
     var rotationDegrees: Double
+    /// Optional so native documents written before picture flips decode as
+    /// unflipped while retaining editable DrawingML transform flags.
+    var flipHorizontal: Bool? = nil
+    var flipVertical: Bool? = nil
+    var isFlippedHorizontally: Bool { flipHorizontal ?? false }
+    var isFlippedVertically: Bool { flipVertical ?? false }
     var preservesAspectRatio: Bool
     var wrapping: Wrapping
     /// A simple user-facing switch for automatic text reflow. Enabling it from
@@ -187,11 +200,13 @@ struct FloatingImage: Codable, Equatable, Identifiable {
     init(id: UUID = UUID(), assetName: String, imageData: Data, pageIndex: Int = 0,
          anchor: Anchor = .page, anchorLocation: Int = -1, x: Double, y: Double,
          anchorOffsetX: Double? = nil, anchorOffsetY: Double? = nil,
+         anchorCoordinateVersion: Int? = 2,
          horizontalPositionReference: PositionReference? = nil,
          verticalPositionReference: PositionReference? = nil,
          horizontalAlignment: HorizontalAlignment? = nil,
          verticalAlignment: VerticalAlignment? = nil,
          width: Double, height: Double, rotationDegrees: Double = 0,
+         flipHorizontal: Bool = false, flipVertical: Bool = false,
          preservesAspectRatio: Bool = true, wrapping: Wrapping = .none,
          wrapDistance: Double = 6, wrapSide: WrapSide = .both,
          layer: Layer = .inFrontOfText, zOrder: Int = 0,
@@ -204,12 +219,15 @@ struct FloatingImage: Codable, Equatable, Identifiable {
         self.wrapPolygon = wrapPolygon
         self.pageIndex = pageIndex; self.anchor = anchor; self.anchorLocation = anchorLocation
         self.anchorOffsetX = anchorOffsetX; self.anchorOffsetY = anchorOffsetY
+        self.anchorCoordinateVersion = anchorCoordinateVersion
         self.horizontalPositionReference = horizontalPositionReference
         self.verticalPositionReference = verticalPositionReference
         self.horizontalAlignment = horizontalAlignment
         self.verticalAlignment = verticalAlignment
         self.x = x; self.y = y; self.width = width; self.height = height
-        self.rotationDegrees = rotationDegrees; self.preservesAspectRatio = preservesAspectRatio
+        self.rotationDegrees = rotationDegrees
+        self.flipHorizontal = flipHorizontal; self.flipVertical = flipVertical
+        self.preservesAspectRatio = preservesAspectRatio
         self.wrapping = wrapping; self.wrapDistance = wrapDistance; self.wrapDistances = wrapDistances
         self.wrapSide = wrapSide; self.layer = layer
         self.zOrder = zOrder; self.positionLocked = positionLocked
@@ -225,9 +243,10 @@ struct FloatingImage: Codable, Equatable, Identifiable {
                   [image.x, image.y, image.width, image.height, image.rotationDegrees, image.wrapDistance].allSatisfy(\.isFinite),
                   image.x >= 0, image.y >= 0, image.width > 0, image.height > 0,
                   (image.anchorOffsetX == nil) == (image.anchorOffsetY == nil),
+                  (image.anchorCoordinateVersion == nil || image.anchorCoordinateVersion == 2),
                   [image.anchorOffsetX, image.anchorOffsetY].compactMap({ $0 }).allSatisfy({ $0.isFinite && abs($0) <= 20_000 }),
-                  image.horizontalAlignment == nil || image.horizontalPositionReference == .page || image.horizontalPositionReference == .margins,
-                  image.verticalAlignment == nil || image.verticalPositionReference == .page || image.verticalPositionReference == .margins,
+                  image.horizontalAlignment == nil || [.page, .margins, .leftMargin, .rightMargin].contains(image.horizontalPositionReference),
+                  image.verticalAlignment == nil || [.page, .margins, .topMargin, .bottomMargin].contains(image.verticalPositionReference),
                   image.effectiveWrapDistances.values.allSatisfy({ $0.isFinite && (0...288).contains($0) }),
                   image.width <= 20_000, image.height <= 20_000,
                   abs(image.rotationDegrees) <= 36_000, (0...288).contains(image.wrapDistance),

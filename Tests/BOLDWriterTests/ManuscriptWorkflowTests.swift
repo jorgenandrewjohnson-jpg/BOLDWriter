@@ -38,7 +38,7 @@ final class ManuscriptWorkflowTests: XCTestCase {
         XCTAssertEqual(reopened.text.string, document.text.string)
         XCTAssertEqual(reopened.metadata.bookmarks, document.metadata.bookmarks)
         XCTAssertEqual(reopened.metadata.page, document.metadata.page)
-        let epub = try EPUBExporter.data(from: document.text, title: "Sample book proof", bookmarks: document.metadata.bookmarks)
+        let epub = try EPUBExporter.data(from: document.text, title: "Revelation proof", bookmarks: document.metadata.bookmarks)
         let entries = try DOCXPackage.entries(in: epub)
         let content = try XCTUnwrap(entries.first { $0.path.hasSuffix("content.xhtml") }).data
         let xhtml = try DOCXPackage.xml(content)

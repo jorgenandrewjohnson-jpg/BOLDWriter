@@ -541,6 +541,234 @@ final class DOCXImageTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(PDFDocument(data: pdf)).pageCount, 0)
     }
 
+    func testFloatingPictureFlipsSurviveDOCXNativeAndDOCXRoundTrip() throws {
+        let source = try artwork(width: 32, height: 16)
+        let text = NSAttributedString(string: "Flipped illustration", attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        let image = FloatingImage(assetName: "asymmetric.png", imageData: source,
+                                  anchor: .paragraph, anchorLocation: 0,
+                                  x: 18, y: 24, anchorOffsetX: 18, anchorOffsetY: 24,
+                                  width: 96, height: 48, flipHorizontal: true, flipVertical: true,
+                                  wrapping: .square)
+        let exported = try DOCXExporter.data(from: text, title: "Flipped", floatingImages: [image])
+        let entries = try DOCXPackage.entries(in: exported)
+        let xml = String(decoding: try XCTUnwrap(entries.first { $0.path == "word/document.xml" }?.data), as: UTF8.self)
+        XCTAssertTrue(xml.contains("flipH=\"1\" flipV=\"1\""))
+        XCTAssertEqual(entries.first { $0.path == "word/media/floating1.png" }?.data, source,
+                       "Flips must preserve the original editable media bytes.")
+
+        // Word may omit rot entirely when the picture is only mirrored.
+        let withoutRotation = try entries.map { entry -> ZipEntry in
+            guard entry.path == "word/document.xml" else { return entry }
+            return ZipEntry(path: entry.path,
+                            data: Data(xml.replacingOccurrences(of: "rot=\"0\" flipH", with: "flipH").utf8))
+        }
+        let imported = try reopen(ZipArchiveWriter.archive(withoutRotation))
+        let restored = try XCTUnwrap(imported.metadata.floatingImages?.first)
+        XCTAssertTrue(restored.isFlippedHorizontally)
+        XCTAssertTrue(restored.isFlippedVertically)
+        XCTAssertEqual(restored.rotationDegrees, 0, accuracy: 0.01)
+        XCTAssertEqual(restored.imageData, source)
+
+        let native = try BOLDWriterDocument.packageWrapper(text: imported.text, metadata: imported.metadata)
+        let saved = try BOLDWriterDocument(fileWrapper: native, contentType: .boldWriterDocument)
+        XCTAssertTrue(try XCTUnwrap(saved.metadata.floatingImages?.first).isFlippedHorizontally)
+        XCTAssertTrue(try XCTUnwrap(saved.metadata.floatingImages?.first).isFlippedVertically)
+        let twice = try reopen(ExportService.data(for: .docx, document: saved))
+        XCTAssertTrue(try XCTUnwrap(twice.metadata.floatingImages?.first).isFlippedHorizontally)
+        XCTAssertTrue(try XCTUnwrap(twice.metadata.floatingImages?.first).isFlippedVertically)
+
+        var legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(image)) as? [String: Any])
+        legacyJSON.removeValue(forKey: "flipHorizontal")
+        legacyJSON.removeValue(forKey: "flipVertical")
+        let legacy = try JSONDecoder().decode(FloatingImage.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+        XCTAssertFalse(legacy.isFlippedHorizontally)
+        XCTAssertFalse(legacy.isFlippedVertically)
+    }
+
+    func testSignedWordFloatingOffsetsRemainEditableAndPublishInPlace() throws {
+        let source = try artwork(width: 40, height: 20)
+        let text = NSAttributedString(string: "Artwork beside this opening paragraph.",
+                                      attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        let picture = FloatingImage(assetName: "margin-art.png", imageData: source,
+            anchor: .paragraph, anchorLocation: 0, x: 18, y: 8,
+            anchorOffsetX: 18, anchorOffsetY: 8,
+            horizontalPositionReference: .paragraph, verticalPositionReference: .paragraph,
+            width: 20, height: 10, flipHorizontal: true)
+        let positive = try DOCXExporter.data(from: text, title: "Signed position", floatingImages: [picture])
+        let entries = try DOCXPackage.entries(in: positive)
+        let originalXML = String(decoding: try XCTUnwrap(entries.first {
+            $0.path == "word/document.xml"
+        }?.data), as: UTF8.self)
+        XCTAssertTrue(originalXML.contains("<wp:posOffset>228600</wp:posOffset>"))
+        XCTAssertTrue(originalXML.contains("<wp:posOffset>101600</wp:posOffset>"))
+        let signedXML = originalXML
+            .replacingOccurrences(of: "<wp:posOffset>228600</wp:posOffset>",
+                                  with: "<wp:posOffset>-228600</wp:posOffset>")
+            .replacingOccurrences(of: "<wp:posOffset>101600</wp:posOffset>",
+                                  with: "<wp:posOffset>-101600</wp:posOffset>")
+        let signedEntries = entries.map { entry -> ZipEntry in
+            guard entry.path == "word/document.xml" else { return entry }
+            return ZipEntry(path: entry.path, data: Data(signedXML.utf8))
+        }
+        let imported = try reopen(ZipArchiveWriter.archive(signedEntries))
+        let floating = try XCTUnwrap(imported.metadata.floatingImages?.first,
+            "Word's signed offsets must remain an editable floating picture.")
+        XCTAssertEqual(floating.anchorOffsetX, -18)
+        XCTAssertEqual(floating.anchorOffsetY, -8)
+        XCTAssertTrue(floating.isFlippedHorizontally)
+        XCTAssertEqual(floating.imageData, source)
+        try FloatingImage.validate([floating], textLength: imported.text.length)
+
+        let native = try BOLDWriterDocument.packageWrapper(text: imported.text, metadata: imported.metadata)
+        let saved = try BOLDWriterDocument(fileWrapper: native, contentType: .boldWriterDocument)
+        let savedImage = try XCTUnwrap(saved.metadata.floatingImages?.first)
+        XCTAssertEqual(savedImage.anchorOffsetX, -18)
+        XCTAssertEqual(savedImage.anchorOffsetY, -8)
+
+        let canvas = PaginatedEditor(text: saved.text)
+        canvas.configure(printLayout: true, settings: saved.metadata.page, zoom: 1, viewportWidth: 900)
+        canvas.finishPagination()
+        canvas.setFloatingImages([savedImage])
+        canvas.finishPagination()
+        let anchor = try XCTUnwrap(canvas.physicalAnchorOrigin(anchor: .paragraph, location: 0))
+        let placed = try XCTUnwrap(canvas.resolvedFloatingImage(savedImage))
+        XCTAssertEqual(placed.x, Double(anchor.origin.x) - 18, accuracy: 0.25)
+        XCTAssertEqual(placed.y, Double(anchor.origin.y) - 8, accuracy: 0.25)
+        let pdf = try XCTUnwrap(PDFDocument(data: ExportService.data(for: .pdf, document: saved)))
+        let pdfImage = try XCTUnwrap(PDFImageGeometryInspection.placements(in: pdf).first)
+        XCTAssertEqual(pdfImage.bounds.minX, placed.x, accuracy: 0.25)
+
+        let roundTrippedDOCX = try ExportService.data(for: .docx, document: saved)
+        let roundTripXML = String(decoding: try XCTUnwrap(DOCXPackage.entries(in: roundTrippedDOCX)
+            .first { $0.path == "word/document.xml" }?.data), as: UTF8.self)
+        XCTAssertTrue(roundTripXML.contains("<wp:posOffset>-228600</wp:posOffset>"))
+        XCTAssertTrue(roundTripXML.contains("<wp:posOffset>-101600</wp:posOffset>"))
+        let reimported = try reopen(roundTrippedDOCX)
+        XCTAssertEqual(reimported.metadata.floatingImages?.first?.anchorOffsetX, -18)
+        XCTAssertEqual(reimported.metadata.floatingImages?.first?.anchorOffsetY, -8)
+    }
+
+    func testSignedPageMarginAndMarginEdgeReferencesRoundTrip() throws {
+        let source = try artwork(width: 24, height: 12)
+        let text = NSAttributedString(string: "Illustration beyond the reference edge")
+        for (horizontal, vertical) in [
+            (FloatingImage.PositionReference.page, FloatingImage.PositionReference.page),
+            (.margins, .margins),
+            (.leftMargin, .topMargin)
+        ] {
+            let picture = FloatingImage(assetName: "edge.png", imageData: source,
+                anchor: .paragraph, anchorLocation: 0, x: 0, y: 0,
+                anchorOffsetX: -18, anchorOffsetY: -8,
+                horizontalPositionReference: horizontal, verticalPositionReference: vertical,
+                width: 24, height: 12)
+            let data = try DOCXExporter.data(from: text, title: "Signed edges", floatingImages: [picture])
+            let imported = try reopen(data)
+            let restored = try XCTUnwrap(imported.metadata.floatingImages?.first)
+            XCTAssertEqual(restored.horizontalPositionReference, horizontal)
+            XCTAssertEqual(restored.verticalPositionReference, vertical)
+            XCTAssertEqual(restored.anchorOffsetX, -18)
+            XCTAssertEqual(restored.anchorOffsetY, -8)
+            XCTAssertGreaterThanOrEqual(restored.x, 0)
+            XCTAssertGreaterThanOrEqual(restored.y, 0)
+            XCTAssertEqual(restored.imageData, source)
+            try FloatingImage.validate([restored], textLength: imported.text.length)
+        }
+        let beyondLimit = FloatingImage(assetName: "invalid.png", imageData: source,
+            anchor: .paragraph, anchorLocation: 0, x: 0, y: 0,
+            anchorOffsetX: -20_001, anchorOffsetY: 0, width: 24, height: 12)
+        XCTAssertThrowsError(try DOCXExporter.data(from: text, title: "Bounded", floatingImages: [beyondLimit]))
+    }
+
+    func testWordSimplePositionPictureKeepsPageCoordinatesThroughRoundTrip() throws {
+        let picture = FloatingImage(assetName: "placed.png", imageData: try artwork(width: 16, height: 8),
+                                    anchor: .paragraph, anchorLocation: 5, x: 12, y: 16,
+                                    anchorOffsetX: 12, anchorOffsetY: 16,
+                                    horizontalPositionReference: .paragraph,
+                                    verticalPositionReference: .paragraph,
+                                    width: 80, height: 40, wrapping: .square)
+        let exported = try DOCXExporter.data(from: NSAttributedString(string: "Before after"),
+                                             title: "Simple position", floatingImages: [picture])
+        let entries = try DOCXPackage.entries(in: exported).map { entry -> ZipEntry in
+            guard entry.path == "word/document.xml" else { return entry }
+            var xml = String(decoding: entry.data, as: UTF8.self)
+            xml = xml.replacingOccurrences(of: "simplePos=\"0\"", with: "simplePos=\"1\"")
+            xml = xml.replacingOccurrences(of: "<wp:simplePos x=\"0\" y=\"0\"/>",
+                                           with: "<wp:simplePos x=\"508000\" y=\"762000\"/>")
+            return ZipEntry(path: entry.path, data: Data(xml.utf8))
+        }
+        let imported = try reopen(ZipArchiveWriter.archive(entries))
+        let placed = try XCTUnwrap(imported.metadata.floatingImages?.first)
+        XCTAssertEqual(imported.metadata.floatingImages?.count, 1)
+        XCTAssertFalse(imported.text.string.contains("\u{fffc}"))
+        XCTAssertEqual(placed.horizontalPositionReference, .page)
+        XCTAssertEqual(placed.verticalPositionReference, .page)
+        XCTAssertEqual(placed.anchorOffsetX, 40)
+        XCTAssertEqual(placed.anchorOffsetY, 60)
+        XCTAssertEqual(placed.imageData, picture.imageData)
+
+        let native = try BOLDWriterDocument.packageWrapper(text: imported.text, metadata: imported.metadata)
+        let saved = try BOLDWriterDocument(fileWrapper: native, contentType: .boldWriterDocument)
+        let docx = try ExportService.data(for: .docx, document: saved)
+        let returned = try reopen(docx)
+        XCTAssertEqual(returned.metadata.floatingImages?.first?.horizontalPositionReference, .page)
+        XCTAssertEqual(returned.metadata.floatingImages?.first?.verticalPositionReference, .page)
+        XCTAssertEqual(returned.metadata.floatingImages?.first?.anchorOffsetX, 40)
+        XCTAssertEqual(returned.metadata.floatingImages?.first?.anchorOffsetY, 60)
+    }
+
+    func testWordMarginEdgePictureReferencesSurviveNativeAndDOCX() throws {
+        let source = try artwork(width: 16, height: 8)
+        let text = NSAttributedString(string: "Before after")
+        let left = FloatingImage(assetName: "left.png", imageData: source,
+                                 anchor: .paragraph, anchorLocation: 5,
+                                 x: 8, y: 12, anchorOffsetX: 8, anchorOffsetY: 12,
+                                 horizontalPositionReference: .leftMargin,
+                                 verticalPositionReference: .topMargin,
+                                 width: 20, height: 10, wrapping: .square)
+        let right = FloatingImage(assetName: "right.png", imageData: source,
+                                  anchor: .paragraph, anchorLocation: 8,
+                                  x: 0, y: 0, anchorOffsetX: 0, anchorOffsetY: 0,
+                                  horizontalPositionReference: .rightMargin,
+                                  verticalPositionReference: .bottomMargin,
+                                  horizontalAlignment: .center, verticalAlignment: .center,
+                                  width: 20, height: 10, wrapping: .square)
+        let docx = try DOCXExporter.data(from: text, title: "Margin edge artwork", floatingImages: [left, right])
+        let xml = String(decoding: try XCTUnwrap(DOCXPackage.entries(in: docx).first { $0.path == "word/document.xml" }?.data), as: UTF8.self)
+        for reference in ["leftMargin", "rightMargin", "topMargin", "bottomMargin"] {
+            XCTAssertTrue(xml.contains("relativeFrom=\"\(reference)\""))
+        }
+        let imported = try reopen(docx)
+        XCTAssertEqual(imported.text.string, text.string)
+        let images = try XCTUnwrap(imported.metadata.floatingImages)
+        XCTAssertEqual(images.count, 2)
+        XCTAssertEqual(images[0].horizontalPositionReference, .leftMargin)
+        XCTAssertEqual(images[0].verticalPositionReference, .topMargin)
+        XCTAssertEqual(images[1].horizontalPositionReference, .rightMargin)
+        XCTAssertEqual(images[1].verticalPositionReference, .bottomMargin)
+        XCTAssertEqual(images.map(\.imageData), [source, source])
+
+        var settings = PageSettings()
+        settings.paper = .custom
+        settings.customPaperSize = CGSize(width: 396, height: 612)
+        settings.leftMargin = 54; settings.rightMargin = 72
+        settings.topMargin = 60; settings.bottomMargin = 66
+        let geometry = try PageGeometry(settings)
+        let leftPage = FloatingImageLayout.positionedAtAnchor(images[0], pageIndex: 0,
+            origin: CGPoint(x: 120, y: 180), pageContentOrigin: geometry.contentOrigin, pageGeometry: geometry)
+        XCTAssertEqual(leftPage.x, 8, accuracy: 0.01)
+        XCTAssertEqual(leftPage.y, 12, accuracy: 0.01)
+        let rightPage = FloatingImageLayout.positionedAtAnchor(images[1], pageIndex: 0,
+            origin: CGPoint(x: 120, y: 180), pageContentOrigin: geometry.contentOrigin, pageGeometry: geometry)
+        XCTAssertEqual(rightPage.x, 396 - 72 + (72 - 20) / 2, accuracy: 0.01)
+        XCTAssertEqual(rightPage.y, 612 - 66 + (66 - 10) / 2, accuracy: 0.01)
+
+        let native = try BOLDWriterDocument.packageWrapper(text: imported.text, metadata: imported.metadata)
+        let saved = try BOLDWriterDocument(fileWrapper: native, contentType: .boldWriterDocument)
+        let returned = try reopen(ExportService.data(for: .docx, document: saved))
+        XCTAssertEqual(returned.metadata.floatingImages?.map(\.horizontalPositionReference), [.leftMargin, .rightMargin])
+        XCTAssertEqual(returned.metadata.floatingImages?.map(\.verticalPositionReference), [.topMargin, .bottomMargin])
+    }
+
     func testAlphaDerivedTightWrapExportsDrawingMLPolygonAndRoundTrips() throws {
         let source = try transparentDiamond()
         let text = NSAttributedString(string: "Tight contour paragraph")
