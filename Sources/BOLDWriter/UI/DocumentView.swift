@@ -220,7 +220,8 @@ struct DocumentView: View {
                         editor: editor,
                         outline: outline,
                         tab: $leftSidebarTab,
-                        searchFocusRequest: searchFocusRequest
+                        searchFocusRequest: searchFocusRequest,
+                        sourceURL: sourceURL
                     )
                         .frame(width: showLeftSidebar && !focusMode ? 240 : 0)
                         .clipped()

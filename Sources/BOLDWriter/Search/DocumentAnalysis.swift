@@ -280,14 +280,20 @@ struct DocumentSearch {
 
     private static func result(for range: NSRange, in source: NSString) -> SearchResult {
         let start = max(0, range.location - 45)
-        let end = min(source.length, NSMaxRange(range) + 70)
+        // A regex can match an entire book. Bound the sidebar preview, not
+        // the actual match range used by navigation and replacement.
+        let previewMatchLength = min(range.length, 120)
+        let end = min(source.length, range.location + previewMatchLength
+                      + (range.length > previewMatchLength ? 0 : 70))
         // Keep emoji and combining characters intact at snippet boundaries.
         let contextRange = source.rangeOfComposedCharacterSequences(
             for: NSRange(location: start, length: end - start)
         )
-        let context = source.substring(with: contextRange)
+        let snippet = source.substring(with: contextRange)
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
+        let context = (contextRange.location > 0 ? "…" : "") + snippet
+            + (NSMaxRange(contextRange) < source.length ? "…" : "")
         return SearchResult(range: range, context: context)
     }
 

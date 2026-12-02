@@ -200,6 +200,17 @@ final class SearchNavigationTests: XCTestCase {
         XCTAssertFalse(result.context.contains("\u{FFFD}"))
     }
 
+    func testLargeRegexMatchHasBoundedPreviewButRetainsFullRange() throws {
+        let text = String(repeating: "📖 manuscript café\n", count: 10_000)
+        let search = try DocumentSearch("(?s).+", regularExpression: true)
+        let result = try XCTUnwrap(search.results(in: text).first)
+        XCTAssertEqual(result.range, NSRange(location: 0, length: (text as NSString).length))
+        XCTAssertLessThan(result.context.utf16.count, 250)
+        XCTAssertTrue(result.context.hasSuffix("…"))
+        XCTAssertFalse(result.context.contains("\u{FFFD}"))
+        XCTAssertEqual(search.replacements(in: text, with: "new manuscript").first?.range, result.range)
+    }
+
     func testNavigationReachesResultsBeyondSidebarLimitAndWraps() throws {
         let search = try DocumentSearch("cat")
         let text = String(repeating: "cat ", count: 1_200)
