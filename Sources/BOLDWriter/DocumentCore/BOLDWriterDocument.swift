@@ -98,10 +98,42 @@ final class BOLDWriterDocument: ReferenceFileDocument {
         ]
     }
 
+    // SwiftUI may request a save using an imported file's original type.
+    // Never return a native .boldwriter package for an RTFD, PDF, or other
+    // unsupported destination: that could replace the user's source file
+    // with an unreadable package bearing the old extension.
+    static func validateWritableContentType(_ contentType: UTType) throws {
+        guard writableContentTypes.contains(contentType) else {
+            throw WriterError.message(
+                "This imported format cannot be saved in place. Save a copy as a BOLD Writer (.boldwriter) document or export to Word (.docx) instead."
+            )
+        }
+    }
+
     typealias Snapshot = WriterDocumentSnapshot
 
-    @Published var text: NSAttributedString
-    @Published var metadata: DocumentMetadata
+    @Published var text: NSAttributedString {
+        didSet { recoveryGeneration &+= 1 }
+    }
+    @Published var metadata: DocumentMetadata {
+        didSet { recoveryGeneration &+= 1 }
+    }
+    private(set) var recoveryGeneration: UInt64 = 0
+    let recoverySessionID = UUID()
+    private var lastRecoveryGeneration: UInt64 = 0
+
+    /// Write only changed manuscripts; the original is never a backup target.
+    @MainActor
+    @discardableResult
+    func writeAutomaticRecoveryIfNeeded(sourceURL: URL?, root: URL? = nil) throws -> URL? {
+        let generation = recoveryGeneration
+        guard generation != lastRecoveryGeneration else { return nil }
+        let destination = try ManuscriptRecovery.save(text: text, metadata: metadata,
+                                                      sourceURL: sourceURL, sessionID: recoverySessionID,
+                                                      root: root)
+        lastRecoveryGeneration = generation
+        return destination
+    }
     @Published private(set) var revisionID = UUID()
     @Published var lastErrorMessage: String?
     var manuscriptReplacementRevisionID: UUID?
@@ -188,6 +220,7 @@ final class BOLDWriterDocument: ReferenceFileDocument {
                         ?? "Imported Image"
                 )
 
+            lastRecoveryGeneration = recoveryGeneration
             return
         }
 
@@ -269,7 +302,24 @@ final class BOLDWriterDocument: ReferenceFileDocument {
             metadata =
                 DocumentMetadata()
 
+            lastRecoveryGeneration = recoveryGeneration
             return
+        }
+
+        // A native package must never fall through to the generic RTF importer.
+        // Missing or non-file metadata on current packages is corruption, not
+        // an invitation to silently discard the author's document settings.
+        if contentType == .boldWriterDocument {
+            guard wrapper.isDirectory, let children = wrapper.fileWrappers,
+                  children["content.rtfd"] != nil || children["content.rtf"]?.isRegularFile == true else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if children["content.rtfd"] != nil || children["metadata.json"] != nil {
+                guard let metadataWrapper = children["metadata.json"], metadataWrapper.isRegularFile,
+                      metadataWrapper.regularFileContents != nil else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            }
         }
 
         if wrapper.isDirectory, let children = wrapper.fileWrappers,
@@ -431,12 +481,13 @@ final class BOLDWriterDocument: ReferenceFileDocument {
         } else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        lastRecoveryGeneration = recoveryGeneration
     }
 
     func snapshot(contentType: UTType) throws -> WriterDocumentSnapshot {
+        try Self.validateWritableContentType(contentType)
         var current = metadata
         current.modifiedAt = Date()
-        current.styleRuns = Self.captureStyleRuns(in: text)
         return WriterDocumentSnapshot(text: text.copy() as! NSAttributedString, metadata: current)
     }
 
@@ -469,6 +520,7 @@ final class BOLDWriterDocument: ReferenceFileDocument {
         snapshot: WriterDocumentSnapshot,
         configuration: WriteConfiguration
     ) throws -> FileWrapper {
+        try Self.validateWritableContentType(configuration.contentType)
         if configuration.contentType == .docx {
             let data =
                 try DOCXExporter.data(
