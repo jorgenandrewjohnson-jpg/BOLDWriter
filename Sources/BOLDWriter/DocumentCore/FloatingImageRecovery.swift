@@ -96,11 +96,37 @@ enum ManuscriptRecovery {
         try package.write(to: destination, options: .atomic, originalContentsURL: nil)
         // Retain three independently openable generations. Failure to prune
         // must not turn an already durable checkpoint into a failed save.
-        if let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            let older = files.filter { $0.pathExtension == "boldwriter" && $0.lastPathComponent != destination.lastPathComponent }
-                .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        if let files = try? fm.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            let older = files.filter {
+                $0.lastPathComponent != destination.lastPathComponent && isGeneratedCheckpoint($0)
+            }.sorted { $0.lastPathComponent > $1.lastPathComponent }
             for stale in older.dropFirst(2) { try? fm.removeItem(at: stale) }
         }
         return destination
+    }
+
+    /// Only prune our own complete, timestamped native packages. A user can
+    /// place a manually named rescue copy in this folder; never remove it or
+    /// follow symbolic links. Malformed checkpoints remain available for
+    /// forensic recovery rather than displacing the known-good generations.
+    private static func isGeneratedCheckpoint(_ url: URL) -> Bool {
+        guard url.pathExtension == "boldwriter",
+              let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              values.isDirectory == true, values.isSymbolicLink == false else { return false }
+        let stem = url.deletingPathExtension().lastPathComponent
+        guard stem.count == 57, stem.prefix(20).utf8.allSatisfy({ (48...57).contains($0) }),
+              stem.dropFirst(20).first == "-",
+              UUID(uuidString: String(stem.dropFirst(21))) != nil else { return false }
+
+        let content = url.appendingPathComponent("content.rtfd")
+        let metadata = url.appendingPathComponent("metadata.json")
+        guard let contentValues = try? content.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              contentValues.isDirectory == true, contentValues.isSymbolicLink == false,
+              let metadataValues = try? metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              metadataValues.isRegularFile == true, metadataValues.isSymbolicLink == false else { return false }
+        return true
     }
 }

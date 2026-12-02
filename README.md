@@ -63,6 +63,10 @@ Scripts/bold xcode-build
 
 The native app is built at `DerivedDataRelease/Build/Products/Release/BOLD Writer.app`. Inspect any running BOLD Writer session for unsaved work and close it normally before installation. `Scripts/bold install` backs up the previous bundle and `Scripts/bold verify-install` checks installed source identity and signature. An ad-hoc signature is not Developer ID signing or notarization. No verified downloadable binary is offered yet.
 
+### Protect your manuscripts
+
+Automatic recovery retains up to three recent app-generated native checkpoints per document, separate from the original. Use **File → Open Manuscript Recovery Folder** to locate them. Open a recovery copy separately and save it under a new name before replacing any working document. Manually named rescue copies and malformed checkpoints are not pruned automatically. The recovery folder is local, not a substitute for an encrypted external or offsite backup. Do not commit manuscript packages or personal recovery files to this public repository.
+
 The full test suite has previously used excessive memory in one process, so contributors should start with focused tests and report exact counts, skips, and GUI checks. See [CONTRIBUTING.md](CONTRIBUTING.md) for a first pull request and [the architecture guide](Docs/ArchitectureCurrent.md) for code locations.
 
 ## Help build BOLD Writer

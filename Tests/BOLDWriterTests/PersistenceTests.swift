@@ -48,6 +48,41 @@ final class PersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryPruningPreservesManualCopiesAndNonCheckpointItems() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let document = BOLDWriterDocument()
+        let source = root.appendingPathComponent("Original.boldwriter")
+        document.replaceText(with: NSAttributedString(string: "First recovery"))
+        let first = try XCTUnwrap(document.writeAutomaticRecoveryIfNeeded(sourceURL: source, root: root))
+        let folder = first.deletingLastPathComponent()
+        let manual = folder.appendingPathComponent("My manual rescue.boldwriter", isDirectory: true)
+        try fm.copyItem(at: first, to: manual)
+        let external = root.appendingPathComponent("External rescue.boldwriter", isDirectory: true)
+        try fm.copyItem(at: first, to: external)
+        let link = folder.appendingPathComponent("00000000000000000000-" + UUID().uuidString + ".boldwriter")
+        try fm.createSymbolicLink(at: link, withDestinationURL: external)
+        let malformed = folder.appendingPathComponent("00000000000000000001-" + UUID().uuidString + ".boldwriter", isDirectory: true)
+        try fm.createDirectory(at: malformed, withIntermediateDirectories: false)
+
+        var last = first
+        for generation in 2...6 {
+            document.replaceText(with: NSAttributedString(string: "Recovery \(generation)"))
+            last = try XCTUnwrap(document.writeAutomaticRecoveryIfNeeded(sourceURL: source, root: root))
+        }
+        XCTAssertTrue(fm.fileExists(atPath: manual.path))
+        XCTAssertTrue(fm.fileExists(atPath: external.path))
+        XCTAssertTrue(fm.fileExists(atPath: link.path))
+        XCTAssertTrue(fm.fileExists(atPath: malformed.path))
+        XCTAssertFalse(fm.fileExists(atPath: first.path))
+        let remaining = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        XCTAssertEqual(remaining.count, 6, "Three automatic checkpoints plus three protected items")
+        let recovered = try BOLDWriterDocument(fileWrapper: FileWrapper(url: last), contentType: .boldWriterDocument)
+        XCTAssertEqual(recovered.text.string, "Recovery 6")
+    }
+
+    @MainActor
     func testCreateDisposableIllustratedLongGUIFixtures() throws {
         guard let output = ProcessInfo.processInfo.environment["BOLD_GUI_LONG_FIXTURE_OUTPUT"] else {
             throw XCTSkip("Explicit disposable GUI fixture output not requested")
