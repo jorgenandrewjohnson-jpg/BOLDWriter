@@ -35,6 +35,8 @@ jobs:
           swift test -j 1 --filter PersistenceTests
           swift test -j 1 --filter AtomicExportRecoveryTests
           swift test -j 1 --filter DocumentAnalysisTests
+          swift test -j 1 --filter SearchNavigationTests
+          swift test -j 1 --filter EditorRegressionTests
       - name: Cover and publishing regressions
         env:
           TMPDIR: /tmp

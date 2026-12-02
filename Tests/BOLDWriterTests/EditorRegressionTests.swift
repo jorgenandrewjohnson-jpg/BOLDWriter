@@ -852,6 +852,53 @@ final class EditorRegressionTests: XCTestCase {
         XCTAssertTrue(original.isEqual(to: view.attributedString()))
     }
 
+    func testReplaceAllWritesRecoverableOriginalBeforeEditing() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("Original.boldwriter")
+        let backups = root.appendingPathComponent("Recovery", isDirectory: true)
+        let document = BOLDWriterDocument()
+        document.replaceText(with: styledText("cat cat"))
+        document.metadata.notes = "Preserve this note"
+        try BOLDWriterDocument.packageWrapper(text: document.text, metadata: document.metadata)
+            .write(to: source, options: .atomic, originalContentsURL: nil)
+        let opened = try BOLDWriterDocument(fileWrapper: FileWrapper(url: source), contentType: .boldWriterDocument)
+        let (editor, view) = makeEditor(text: opened.text, selection: NSRange(location: 0, length: 0))
+        let edits = try DocumentSearch("cat").replacements(in: opened.text.string, with: "dog")
+        XCTAssertTrue(try editor.replaceAllWithRecovery(edits, in: opened, sourceURL: source, recoveryRoot: backups))
+        XCTAssertEqual(view.string, "dog dog")
+        let folder = try XCTUnwrap(fm.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil).first)
+        let copy = try XCTUnwrap(fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        let restored = try BOLDWriterDocument(fileWrapper: FileWrapper(url: copy), contentType: .boldWriterDocument)
+        XCTAssertEqual(restored.text.string, "cat cat")
+        XCTAssertEqual(restored.metadata.notes, "Preserve this note")
+        XCTAssertEqual(try BOLDWriterDocument(fileWrapper: FileWrapper(url: source), contentType: .boldWriterDocument).text.string, "cat cat")
+        view.regressionUndoManager.undo()
+        XCTAssertEqual(view.string, "cat cat")
+    }
+
+    func testReplaceAllRecoveryFailureOrStaleTextLeavesEditorUntouched() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let blocked = root.appendingPathComponent("not-a-directory")
+        try Data("blocked".utf8).write(to: blocked)
+        let document = BOLDWriterDocument()
+        document.replaceText(with: styledText("cat cat"))
+        let (editor, view) = makeEditor(text: document.text, selection: NSRange(location: 0, length: 0))
+        let edits = try DocumentSearch("cat").replacements(in: document.text.string, with: "dog")
+        XCTAssertThrowsError(try editor.replaceAllWithRecovery(edits, in: document, sourceURL: nil, recoveryRoot: blocked))
+        XCTAssertEqual(view.string, "cat cat")
+        XCTAssertFalse(view.regressionUndoManager.canUndo)
+        document.replaceText(with: styledText("changed elsewhere"))
+        XCTAssertThrowsError(try editor.replaceAllWithRecovery(edits, in: document, sourceURL: nil, recoveryRoot: root))
+        XCTAssertEqual(view.string, "cat cat")
+        XCTAssertFalse(view.regressionUndoManager.canUndo)
+    }
+
     func testLargeReplaceAllReplacesBeyondDisplayedLimitAndRetainsUndo() throws {
         let original = styledText(String(repeating: "cat ", count: 5_000))
         let (editor, view) = makeEditor(text: original, selection: NSRange(location: 0, length: 0))

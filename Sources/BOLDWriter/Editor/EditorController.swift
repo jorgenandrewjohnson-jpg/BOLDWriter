@@ -2825,6 +2825,30 @@ final class EditorController: ObservableObject {
         return true
     }
 
+    /// A document-wide search replacement gets an independently openable
+    /// native checkpoint before any edit. If recovery cannot be saved, or
+    /// the editor no longer matches the document, leave the manuscript alone.
+    @MainActor
+    @discardableResult
+    func replaceAllWithRecovery(
+        _ replacements: [SearchReplacement],
+        in document: BOLDWriterDocument,
+        sourceURL: URL?,
+        recoveryRoot: URL? = nil,
+        trackChanges: Bool = false
+    ) throws -> Bool {
+        guard !replacements.isEmpty, let view = textView, view.isEditable else { return false }
+        guard view.string == document.text.string else {
+            throw WriterError.message("The manuscript changed before replacement. Refresh Find and Replace and try again.")
+        }
+        // Deliberately save even if the document has not changed since opening:
+        // the pre-edit state must remain recoverable independently of autosave.
+        _ = try ManuscriptRecovery.save(text: document.text, metadata: document.metadata,
+                                        sourceURL: sourceURL, sessionID: document.recoverySessionID,
+                                        root: recoveryRoot)
+        return replaceMatches(replacements, trackChanges: trackChanges)
+    }
+
     /// Apply precomputed replacements from right to left in one undo group.
     /// Each match inherits its own formatting, including regex capture edits.
     @discardableResult

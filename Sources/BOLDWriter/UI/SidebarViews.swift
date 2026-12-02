@@ -14,6 +14,7 @@ struct LeftSidebarView: View {
     var outline: [OutlineItem]
     @Binding var tab: LeftSidebarTab
     var searchFocusRequest: UUID? = nil
+    var sourceURL: URL? = nil
     @FocusState private var searchFieldFocused: Bool
     @State private var query = ""
     @State private var replacement = ""
@@ -170,7 +171,7 @@ struct LeftSidebarView: View {
                 Button("Replace All") { replaceAll() }
                     .accessibilityIdentifier("boldwriter.search.replaceAll")
                     .disabled(!canReplace)
-                    .help("Replace every match in the document, including results beyond the displayed list")
+                    .help("Create a recovery checkpoint, then replace every match, including results beyond the displayed list")
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
@@ -369,8 +370,14 @@ struct LeftSidebarView: View {
     private func replaceAll() {
         guard canReplace, let search else { return }
         let all = search.replacements(in: document.text.string, with: replacement)
-        if !editor.replaceMatches(all, trackChanges: document.metadata.trackChangesEnabled ?? false) {
-            document.lastErrorMessage = "These replacements would damage a table or protected reference. The document was not changed."
+        guard !all.isEmpty else { refreshSearch(); return }
+        do {
+            if try !editor.replaceAllWithRecovery(all, in: document, sourceURL: sourceURL,
+                                                trackChanges: document.metadata.trackChangesEnabled ?? false) {
+                document.lastErrorMessage = "These replacements would damage a table or protected reference. The document was not changed."
+            }
+        } catch {
+            document.lastErrorMessage = "Replace All cancelled: \(error.localizedDescription). No replacements were applied."
         }
         refreshSearch()
     }
