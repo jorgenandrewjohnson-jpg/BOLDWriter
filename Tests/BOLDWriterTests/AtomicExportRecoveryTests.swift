@@ -120,6 +120,55 @@ final class AtomicExportRecoveryTests: XCTestCase {
         XCTAssertTrue(try stagedFiles(near: destination).isEmpty)
     }
 
+    func testExportRejectsDirectoriesAndSymbolicLinksWithoutChangingContents() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
+        let folder = directory.appendingPathComponent("folder.pdf", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let sentinel = folder.appendingPathComponent("keep.txt")
+        let original = Data("keep this file".utf8)
+        try original.write(to: sentinel)
+        let link = directory.appendingPathComponent("linked.pdf")
+        try fm.createSymbolicLink(at: link, withDestinationURL: sentinel)
+        let absent = directory.appendingPathComponent("absent.txt")
+        let dangling = directory.appendingPathComponent("dangling.pdf")
+        try fm.createSymbolicLink(at: dangling, withDestinationURL: absent)
+
+        for destination in [folder, link, dangling] {
+            XCTAssertThrowsError(try AtomicExportFileWriter.system.write(Data("new PDF".utf8), to: destination))
+            XCTAssertEqual(try Data(contentsOf: sentinel), original)
+            XCTAssertTrue(try stagedFiles(near: destination).isEmpty)
+        }
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: link.path), sentinel.path)
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: dangling.path), absent.path)
+        XCTAssertFalse(fm.fileExists(atPath: absent.path))
+    }
+
+    func testAbandonedCleanupRequiresExactGeneratedFilename() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("book.pdf")
+        let prefix = ".\(destination.lastPathComponent).boldwriter-export-"
+        let old = Date().addingTimeInterval(-172_800)
+        let retained = ["notes", "2000000000-not-a-uuid", "-1-\(UUID().uuidString)", "0-\(UUID().uuidString)"]
+            .map { directory.appendingPathComponent(prefix + $0) }
+        let legacy = directory.appendingPathComponent(prefix + UUID().uuidString)
+        let dead = directory.appendingPathComponent(prefix + "2000000000-" + UUID().uuidString)
+        for url in retained + [legacy, dead] {
+            try Data("sentinel".utf8).write(to: url)
+            try fm.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
+        }
+        _ = try ExportService.write(.pdf, document: document(), to: destination)
+        for url in retained { XCTAssertEqual(try Data(contentsOf: url), Data("sentinel".utf8)) }
+        XCTAssertFalse(fm.fileExists(atPath: legacy.path))
+        XCTAssertFalse(fm.fileExists(atPath: dead.path))
+        XCTAssertNotNil(PDFDocument(url: destination))
+    }
+
     func testChildProcessTerminationDuringStagedExportPreservesPreviousFile() throws {
         let env = ProcessInfo.processInfo.environment
         if let destinationPath = env["BOLD_ATOMIC_EXPORT_CHILD_DESTINATION"],

@@ -1671,6 +1671,33 @@ final class FloatingImageLayoutTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkpoint.path), "A restored checkpoint is consumed to prevent repeated recovery prompts.")
     }
 
+    @MainActor
+    func testFloatingCheckpointPruningPreservesManualPackagesAndLinks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let document = BOLDWriterDocument()
+        document.text = NSAttributedString(string: "Initial manuscript")
+        let first = try FloatingImageRecovery.save(text: document.text, metadata: document.metadata, root: root)
+        let folder = first.deletingLastPathComponent()
+        let manual = folder.appendingPathComponent("Manual rescue.boldwriter", isDirectory: true)
+        try BOLDWriterDocument.packageWrapper(text: document.text, metadata: document.metadata)
+            .write(to: manual, options: .atomic, originalContentsURL: nil)
+        let external = root.appendingPathComponent("outside")
+        try Data("preserve".utf8).write(to: external)
+        let link = folder.appendingPathComponent(String(repeating: "a", count: 64) + ".boldwriter")
+        try fm.createSymbolicLink(at: link, withDestinationURL: external)
+        for generation in 1...23 {
+            document.text = NSAttributedString(string: "Checkpoint \(generation)")
+            _ = try FloatingImageRecovery.save(text: document.text, metadata: document.metadata, root: root)
+        }
+        XCTAssertTrue(fm.fileExists(atPath: manual.path))
+        XCTAssertEqual(try Data(contentsOf: external), Data("preserve".utf8))
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: link.path), external.path)
+        XCTAssertEqual(try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).count, 22)
+        XCTAssertFalse(fm.fileExists(atPath: first.path))
+    }
+
     private func opaquePNG() throws -> Data {
         try rgbaPNG(opaquePixels: Set(0..<64))
     }
