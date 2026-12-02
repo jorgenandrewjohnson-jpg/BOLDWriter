@@ -878,6 +878,32 @@ struct DocumentMetadata: Codable, Equatable {
 
 
 extension DocumentMetadata {
+    /// Only complete, reasonably sized, unique lines in the changed region
+    /// are candidates. Repeated boilerplate cannot establish correspondence.
+    /// NSString ranges are UTF-16, and exact UTF-16 equality is checked again
+    /// before accepting a match (Swift String equality is canonical).
+    private static func uniqueAnchorLines(in text: NSString, from start: Int, to end: Int) -> [String: NSRange] {
+        guard start < end else { return [:] }
+        var unique: [String: NSRange] = [:]
+        var repeated = Set<String>()
+        text.enumerateSubstrings(in: NSRange(location: start, length: end - start),
+                                 options: [.byLines, .substringNotRequired]) { _, line, enclosing, _ in
+            guard enclosing.location >= start, NSMaxRange(enclosing) <= end,
+                  line.length >= 8, enclosing.length <= 4_096 else { return }
+            // A range beginning/ending inside a line is not an anchor.
+            let full = text.lineRange(for: line)
+            guard full == enclosing else { return }
+            let value = text.substring(with: enclosing)
+            guard !repeated.contains(value) else { return }
+            if unique.removeValue(forKey: value) != nil {
+                repeated.insert(value)
+            } else {
+                unique[value] = enclosing
+            }
+        }
+        return unique
+    }
+
     mutating func rebaseTextAnchors(
         from oldText: String,
         to newText: String
@@ -913,7 +939,7 @@ extension DocumentMetadata {
         // prefix or suffix may end inside a surrogate pair.
         // Reuse the detailed edit script for annotations. For short changes
         // in image/section-only documents it also separates disjoint edits.
-        // Preserve the linear fast path for very large image-only rewrites.
+        // Use bounded line matching for very large image/section-only rewrites.
         var removals: [Int] = []
         var insertions: [Int] = []
         let detailed = hasRangeAnchors ||
@@ -959,8 +985,59 @@ extension DocumentMetadata {
                     n += equalCount
                 }
             }
-        } else {
+        } else if oldMiddleLength == 0 || newMiddleLength == 0 {
+            // A single insertion or deletion needs no paragraph matching.
             hunks = [(prefix, oldEnd, prefix, newEnd)]
+        } else {
+            // A book-wide edit can contain long unchanged passages between
+            // distant replacements. Anchor unique unchanged lines first,
+            // then compare only the edges of the gaps. Line scanning and
+            // sorting avoid an unbounded character diff across the book.
+            let oldLines = Self.uniqueAnchorLines(in: old, from: prefix, to: oldEnd)
+            let newLines = Self.uniqueAnchorLines(in: new, from: prefix, to: newEnd)
+            let matches = oldLines.compactMap { line, oldRange -> (NSRange, NSRange)? in
+                guard let newRange = newLines[line],
+                      oldRange.length == newRange.length,
+                      old.substring(with: oldRange).utf16.elementsEqual(new.substring(with: newRange).utf16)
+                else { return nil }
+                return (oldRange, newRange)
+            }.sorted { $0.0.location < $1.0.location }
+
+            // Reordered paragraphs are ambiguous: do not guess which
+            // relocated heading or illustration belongs to which section.
+            var monotonic = true
+            var previousNewEnd = prefix
+            for (_, newRange) in matches {
+                if newRange.location < previousNewEnd { monotonic = false; break }
+                previousNewEnd = NSMaxRange(newRange)
+            }
+
+            func appendGap(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int) {
+                var o = oldStart, n = newStart, oe = oldEnd, ne = newEnd
+                while o < oe && n < ne && old.character(at: o) == new.character(at: n) {
+                    o += 1; n += 1
+                }
+                while oe > o && ne > n && old.character(at: oe - 1) == new.character(at: ne - 1) {
+                    oe -= 1; ne -= 1
+                }
+                if o != oe || n != ne {
+                    hunks.append((o, oe, n, ne))
+                }
+            }
+
+            if monotonic && !matches.isEmpty {
+                var oldCursor = prefix, newCursor = prefix
+                for (oldRange, newRange) in matches {
+                    appendGap(oldStart: oldCursor, oldEnd: oldRange.location,
+                              newStart: newCursor, newEnd: newRange.location)
+                    oldCursor = NSMaxRange(oldRange)
+                    newCursor = NSMaxRange(newRange)
+                }
+                appendGap(oldStart: oldCursor, oldEnd: oldEnd,
+                          newStart: newCursor, newEnd: newEnd)
+            } else {
+                hunks = [(prefix, oldEnd, prefix, newEnd)]
+            }
         }
 
         func mappedLocation(_ location: Int, sectionBoundary: Bool) -> Int? {
@@ -983,7 +1060,7 @@ extension DocumentMetadata {
                 if let mapped = mappedLocation(location, sectionBoundary: false) {
                     images[index].anchorLocation = max(0, mapped)
                 } else {
-                    // Only a genuinely removed target falls back to the page.
+                    // A removed or unresolved target falls back to the page.
                     images[index].anchor = .page
                     images[index].anchorLocation = -1
                 }

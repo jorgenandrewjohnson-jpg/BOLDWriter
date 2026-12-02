@@ -741,6 +741,53 @@ extension PersistenceTests {
 
 
 extension PersistenceTests {
+    func testLargeDisjointEditsPreserveUniqueInteriorParagraphs() throws {
+        let repeated = String(repeating: "Repeated body text that cannot serve as a unique anchor.\n", count: 3_000)
+        let heading = "📖 UNIQUE CHAPTER HEADING\n"
+        let interior = repeated + heading + "A distinct illustration paragraph.\n" + repeated
+        let original = "OLD PREFIX\n" + interior + "OLD END"
+        let edited = "LONGER NEW PREFIX\n" + interior + "NEW END"
+        let start = (original as NSString).range(of: heading).location
+        let artStart = (original as NSString).range(of: "A distinct illustration").location
+        var metadata = DocumentMetadata()
+        var second = PageSettings()
+        second.headerText = "Keep this chapter"
+        metadata.sections = [
+            DocumentSection(location: 0, page: metadata.page),
+            DocumentSection(location: start, page: second, breakType: .continuous)
+        ]
+        metadata.floatingImages = [
+            FloatingImage(assetName: "chapter.png", imageData: Data([1]), anchor: .paragraph,
+                          anchorLocation: artStart, x: 10, y: 20, width: 30, height: 40)
+        ]
+        metadata.rebaseTextAnchors(from: original, to: edited)
+        XCTAssertEqual(metadata.sections?.last?.location, (edited as NSString).range(of: heading).location)
+        XCTAssertEqual(metadata.sections?.last?.page.headerText, "Keep this chapter")
+        XCTAssertEqual(metadata.sections?.last?.breakType, .continuous)
+        XCTAssertEqual(metadata.floatingImages?.first?.anchor, .paragraph)
+        XCTAssertEqual(metadata.floatingImages?.first?.anchorLocation, (edited as NSString).range(of: "A distinct illustration").location)
+        metadata.rebaseTextAnchors(from: edited, to: original)
+        XCTAssertEqual(metadata.sections?.last?.location, start)
+        XCTAssertEqual(metadata.floatingImages?.first?.anchorLocation, artStart)
+    }
+
+    func testLargeReorderedParagraphsDoNotGuessAtArtworkAnchors() {
+        let repeated = String(repeating: "Repeated body text.\n", count: 1_000)
+        let one = "FIRST UNIQUE SECTION\n"
+        let two = "SECOND UNIQUE SECTION\n"
+        let original = "A\n" + one + repeated + two + "Z"
+        let edited = "B\n" + two + repeated + one + "Y"
+        var metadata = DocumentMetadata()
+        metadata.floatingImages = [
+            FloatingImage(assetName: "chapter.png", imageData: Data([1]), anchor: .paragraph,
+                          anchorLocation: (original as NSString).range(of: one).location,
+                          x: 10, y: 20, width: 30, height: 40)
+        ]
+        metadata.rebaseTextAnchors(from: original, to: edited)
+        XCTAssertEqual(metadata.floatingImages?.first?.anchor, .page)
+        XCTAssertEqual(metadata.floatingImages?.first?.anchorLocation, -1)
+    }
+
     func testDisjointEditsPreserveInteriorSectionAndArtworkAnchors() throws {
         let original = "AAA\nUnchanged chapter heading\nZZZ"
         let edited = "+++++\nUnchanged chapter heading\n!"
