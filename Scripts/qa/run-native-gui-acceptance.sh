@@ -13,6 +13,7 @@ Usage: run-native-gui-acceptance.sh \
 Add --fresh-process-reopen to require a normal QA-app quit, a new PID, and
 document-content verification after reopening. It refuses other open QA windows.
 
+Add --direct-open to test LaunchServices document opening instead of the Open panel.
 The input filename must contain TEST-COPY-DO-NOT-USE-AS-ORIGINAL.
 The output directory must not exist. This command does not install or terminate apps.
 USAGE

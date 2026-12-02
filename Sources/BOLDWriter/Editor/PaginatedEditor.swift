@@ -16,22 +16,19 @@ final class PaginatedEditor: NSView {
         selection:
             NSRange?
     ) {
+        // Explicit physical-page navigation must not silently clamp to
+        // the last *currently materialized* page during lazy pagination.
+        // Ordinary typing still uses the bounded asynchronous batches.
+        let requestedPage = max(1, pageNumber)
+        while printLayout && !layoutComplete && !isPaginating
+            && lastLayoutError == nil && pageRanges.count < requestedPage {
+            paginateBatch(maxPages: min(8, requestedPage - pageRanges.count))
+        }
         arrange()
 
-        guard
-            !pages.isEmpty
-        else {
-            return
-        }
+        guard !pages.isEmpty else { return }
 
-        let index =
-            min(
-                max(
-                    0,
-                    pageNumber - 1
-                ),
-                pages.count - 1
-            )
+        let index = min(requestedPage - 1, pages.count - 1)
 
         if let selection {
             let documentLength =

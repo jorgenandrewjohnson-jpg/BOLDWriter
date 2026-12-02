@@ -28,6 +28,7 @@ struct NativeGUIAcceptance {
     let expectedProofPages: Int
     let inspectOnly: Bool
     let manuscriptOnly: Bool
+    let directOpen: Bool
     let freshProcessReopen: Bool
     let floatingImageKeyboard: Bool
     let proofOnly: Bool
@@ -62,6 +63,7 @@ struct NativeGUIAcceptance {
         let proofPages = Int(try value("--proof-pages", default: "391")) ?? 391
         let inspectOnly = args.contains("--inspect-only")
         let manuscriptOnly = args.contains("--manuscript-only")
+        let directOpen = args.contains("--direct-open")
         let freshProcessReopen = args.contains("--fresh-process-reopen")
         let floatingImageKeyboard = args.contains("--floating-image-keyboard")
         let proofOnly = args.contains("--proof-only")
@@ -70,7 +72,7 @@ struct NativeGUIAcceptance {
         var runner = NativeGUIAcceptance(appURL: app, bundleID: id, expectedRevision: rev,
                                          inputURL: input, outputURL: output, timeout: seconds,
                                          expectedProofPages: proofPages,
-                                         inspectOnly: inspectOnly, manuscriptOnly: manuscriptOnly,
+                                         inspectOnly: inspectOnly, manuscriptOnly: manuscriptOnly, directOpen: directOpen,
                                          freshProcessReopen: freshProcessReopen,
                                          floatingImageKeyboard: floatingImageKeyboard,
                                          proofOnly: proofOnly,
@@ -95,6 +97,10 @@ struct NativeGUIAcceptance {
     }
 
     mutating func run() throws {
+        guard inputURL.lastPathComponent.contains("TEST-COPY-DO-NOT-USE-AS-ORIGINAL"),
+              inputURL.resolvingSymlinksInPath().lastPathComponent.contains("TEST-COPY-DO-NOT-USE-AS-ORIGINAL") else {
+            throw Failure(description: "Refusing to modify a document not explicitly named as a disposable test copy", category: "fixture_integrity")
+        }
         guard inputURL.path.hasPrefix("/"), FileManager.default.fileExists(atPath: inputURL.path) else {
             throw Failure(description: "Input proof is missing: \(inputURL.path)")
         }
@@ -1043,19 +1049,37 @@ struct NativeGUIAcceptance {
               string(focused, kAXDescriptionAttribute as String) == "Document editor" else {
             throw Failure(description: "Refusing to type: confirmed focus is not Document editor; focused role=\(focusedElement().map { string($0,kAXRoleAttribute as String) } ?? "<none>"), description=\(focusedElement().map { string($0,kAXDescriptionAttribute as String) } ?? "<none>")")
         }
-        var selection = CFRange(location: (original as NSString).length, length: 0)
+        // Connected page views share the full document string, but a caret
+        // at its global end may belong to a page not yet materialized.
+        // Exercise the focused visible page instead of jumping to that end.
+        guard let focusedSelection = try? copy(focused, kAXSelectedTextRangeAttribute as String),
+              CFGetTypeID(focusedSelection) == AXValueGetTypeID() else {
+            throw Failure(description: "Could not read the focused manuscript selection")
+        }
+        var selection = CFRange()
+        guard AXValueGetValue(focusedSelection as! AXValue, .cfRange, &selection),
+              selection.location >= 0, selection.location <= (original as NSString).length else {
+            throw Failure(description: "Focused manuscript selection is outside the document")
+        }
+        selection.length = 0
         guard let selectionValue = AXValueCreate(.cfRange, &selection) else {
             throw Failure(description: "Could not create a native accessibility text-selection range")
         }
-        let selected = AXUIElementSetAttributeValue(editor, kAXSelectedTextRangeAttribute as CFString, selectionValue)
-        guard selected == .success else { throw Failure(description: "Could not place the insertion point at manuscript end (AXError \(selected.rawValue))") }
+        let selected = AXUIElementSetAttributeValue(focused, kAXSelectedTextRangeAttribute as CFString, selectionValue)
+        guard selected == .success else { throw Failure(description: "Could not place the insertion point on the focused page (AXError \(selected.rawValue))") }
         let marker = " BOLD-GUI-UNDO-REDO-\(UUID().uuidString)"
         let firstEditStart = ProcessInfo.processInfo.systemUptime
         try typeText(marker)
         try waitForEditorText(contains: marker, present: true, timeout: 10)
+        let expected = (original as NSString).replacingCharacters(
+            in: NSRange(location: selection.location, length: 0), with: marker)
+        guard try editorText() == expected else {
+            throw Failure(description: "Typing did not produce the expected complete manuscript text")
+        }
         try record("first-accepted-edit", extra: ["marker": marker,
                                                     "latencySeconds": ProcessInfo.processInfo.systemUptime - firstEditStart,
-                                                    "beforeUTF16Length": selection.location,
+                                                    "beforeUTF16Length": original.utf16.count,
+                                                    "editLocation": selection.location,
                                                     "afterUTF16Length": (try editorText()).utf16.count])
         try capture("01-manuscript-edited")
         try hotkey(key: 6, flags: .maskCommand)
@@ -1502,6 +1526,14 @@ struct NativeGUIAcceptance {
         if windows().contains(where: { title($0).contains(inputURL.lastPathComponent) }) {
             documentWasAlreadyOpen = true
             try record("disposable-document-already-open", extra: ["document": inputURL.path])
+            return
+        }
+        if directOpen {
+            // Separate from native Open-panel acceptance. Useful when macOS
+            // changes dialog accessibility or the OS routes a file-open event.
+            _ = try runTool("/usr/bin/open", arguments: ["-a", appURL.path, inputURL.path])
+            try waitForWindow(containing: inputURL.lastPathComponent, timeout: timeout)
+            try record("launchservices-disposable-open", extra: ["selected": inputURL.lastPathComponent])
             return
         }
         if !windows().contains(where: { title($0) == "Open" }) {

@@ -53,6 +53,33 @@ final class NativeInputRoutingTests: XCTestCase {
         }
     }
 
+    func testPhysicalPageRevealMaterializesRequestedPageDuringLazyPagination() throws {
+        _ = NSApplication.shared
+        let text = NSAttributedString(
+            string: (1...80).map { "Chapter \($0)\n" + String(repeating: "Disposable paragraph. ", count: 35) }
+                .joined(separator: "\n\u{000C}\n"),
+            attributes: [.font: NSFont.systemFont(ofSize: 12)]
+        )
+        let canvas = PaginatedEditor(text: text)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        scroll.documentView = canvas
+        canvas.configure(printLayout: true, settings: PageSettings(), zoom: 1, viewportWidth: 800)
+        XCTAssertFalse(canvas.layoutComplete)
+        let initialPages = canvas.pageRanges.count
+        XCTAssertLessThan(initialPages, 30)
+
+        canvas.revealPhysicalPage(30, selection: nil)
+        XCTAssertNil(canvas.lastLayoutError)
+        XCTAssertGreaterThanOrEqual(canvas.pageRanges.count, 30)
+        XCTAssertFalse(canvas.layoutComplete, "Explicit navigation should not require laying out every later page")
+        XCTAssertTrue(scroll.contentView.bounds.intersects(canvas.pages[29].frame),
+                      "The requested physical page must be visible, not the previous partial-layout boundary")
+        XCTAssertEqual(canvas.firstView.string, text.string)
+
+        canvas.revealPhysicalPage(Int.min, selection: nil)
+        XCTAssertTrue(scroll.contentView.bounds.intersects(canvas.pages[0].frame))
+    }
+
     func testContinuousHitTestingAtMultipleZooms() throws {
         _ = NSApplication.shared
         let canvas = PaginatedEditor(text: NSAttributedString(string: "Native input routing\nSecond paragraph"))
