@@ -1227,10 +1227,7 @@ enum DOCXImporter {
         guard let copiedElement = node.copy() as? XMLElement else { return nil }
         let scoped = XMLDocument(rootElement: copiedElement)
         guard let root = node as? XMLElement else { return nil }
-        guard root.attribute(forName: "simplePos")?.stringValue != "1" else {
-            warning("Word simplePos coordinates cannot currently be mapped to BOLD Writer's page/text coordinate frames; that picture was retained inline.")
-            return nil
-        }
+        let usesSimplePosition = root.attribute(forName: "simplePos")?.stringValue == "1"
         guard root.attribute(forName: "allowOverlap")?.stringValue != "0" else {
             warning("A Word floating picture has overlap restrictions that BOLD Writer cannot currently enforce; that picture was retained inline.")
             return nil
@@ -1252,6 +1249,8 @@ enum DOCXImporter {
             switch value {
             case "page": return .page
             case "margin": return .margins
+            case "leftMargin": return .leftMargin
+            case "rightMargin": return .rightMargin
             case "paragraph": return .paragraph
             case "character": return .character
             default: return nil
@@ -1261,12 +1260,15 @@ enum DOCXImporter {
             switch value {
             case "page": return .page
             case "margin": return .margins
+            case "topMargin": return .topMargin
+            case "bottomMargin": return .bottomMargin
             case "paragraph": return .paragraph
             case "line": return .line
             default: return nil
             }
         }
-        guard let xReference = horizontalPositionReference(hRef), let yReference = verticalPositionReference(vRef) else {
+        guard let xReference = usesSimplePosition ? FloatingImage.PositionReference.page : horizontalPositionReference(hRef),
+              let yReference = usesSimplePosition ? FloatingImage.PositionReference.page : verticalPositionReference(vRef) else {
             warning("Word column/line or another unsupported position reference cannot be represented exactly; that picture was retained inline.")
             return nil
         }
@@ -1286,11 +1288,11 @@ enum DOCXImporter {
             default: return nil
             }
         }
-        let hAlignment = horizontalAlignment(hPosition.alignment)
-        let vAlignment = verticalAlignment(vPosition.alignment)
-        if (hPosition.alignment != nil && (hAlignment == nil || (hRef != "page" && hRef != "margin")))
-            || (vPosition.alignment != nil && (vAlignment == nil || (vRef != "page" && vRef != "margin"))) {
-            warning("Word aligned positioning is supported only for left/center/right or top/center/bottom relative to page or margins; that picture was retained inline.")
+        let hAlignment = usesSimplePosition ? nil : horizontalAlignment(hPosition.alignment)
+        let vAlignment = usesSimplePosition ? nil : verticalAlignment(vPosition.alignment)
+        if !usesSimplePosition && ((hPosition.alignment != nil && (hAlignment == nil || !["page", "margin", "leftMargin", "rightMargin"].contains(hRef)))
+            || (vPosition.alignment != nil && (vAlignment == nil || !["page", "margin", "topMargin", "bottomMargin"].contains(vRef)))) {
+            warning("Word aligned positioning is supported only for left/center/right or top/center/bottom relative to page or margin regions; that picture was retained inline.")
             return nil
         }
         let wrapNodes = try scoped.nodes(forXPath: ".//*[starts-with(local-name(), 'wrap')]").compactMap { $0 as? XMLElement }
@@ -1403,14 +1405,26 @@ enum DOCXImporter {
             warning("A Word floating picture has invalid dimensions; it was retained inline.")
             return nil
         }
-        let rotationNode = try scoped.nodes(forXPath: ".//*[local-name()='xfrm'][@rot]").first as? XMLElement
-        let rawRotation = rotationNode?.attribute(forName: "rot")?.stringValue ?? "0"
+        let pictureTransform = try scoped.nodes(forXPath: ".//*[local-name()='pic']/*[local-name()='spPr']/*[local-name()='xfrm']").first as? XMLElement
+        let rawRotation = pictureTransform?.attribute(forName: "rot")?.stringValue ?? "0"
         guard let rotationEmu = Double(rawRotation), rotationEmu.isFinite, abs(rotationEmu) <= 2_160_000_000,
               rotationEmu.rounded() == rotationEmu else {
             warning("A Word floating picture has an invalid rotation value; it was retained inline.")
             return nil
         }
         let rotation = rotationEmu / 60_000
+        func transformFlag(_ name: String) -> Bool? {
+            switch pictureTransform?.attribute(forName: name)?.stringValue?.lowercased() {
+            case nil, "0", "false", "off": return false
+            case "1", "true", "on": return true
+            default: return nil
+            }
+        }
+        guard let flipHorizontal = transformFlag("flipH"),
+              let flipVertical = transformFlag("flipV") else {
+            warning("A Word floating picture has an invalid flip transform; it was retained inline.")
+            return nil
+        }
         let behind = root.attribute(forName: "behindDoc")?.stringValue == "1"
         let rawZOrder = root.attribute(forName: "relativeHeight")?.stringValue ?? "0"
         guard let zOrder = Int(rawZOrder), zOrder >= 0 else {
@@ -1419,21 +1433,37 @@ enum DOCXImporter {
         }
         let aspectLock = try scoped.nodes(forXPath: ".//*[local-name()='graphicFrameLocks' or local-name()='picLocks'][@noChangeAspect]").first as? XMLElement
         let preservesAspect = aspectLock?.attribute(forName: "noChangeAspect")?.stringValue != "0"
-        let hOffset = hPosition.offset ?? 0
-        let vOffset = vPosition.offset ?? 0
+        var hOffset = hPosition.offset ?? 0
+        var vOffset = vPosition.offset ?? 0
+        if usesSimplePosition {
+            guard let simple = try scoped.nodes(forXPath: ".//*[local-name()='simplePos']").first as? XMLElement,
+                  let rawX = simple.attribute(forName: "x")?.stringValue,
+                  let rawY = simple.attribute(forName: "y")?.stringValue,
+                  let parsedX = Double(rawX), let parsedY = Double(rawY),
+                  parsedX.isFinite, parsedY.isFinite,
+                  parsedX.rounded() == parsedX, parsedY.rounded() == parsedY else {
+                warning("A Word simplePos picture has malformed page coordinates; it was retained inline.")
+                return nil
+            }
+            hOffset = parsedX
+            vOffset = parsedY
+        }
         let x = hOffset / 12_700, y = vOffset / 12_700
-        guard x >= 0, y >= 0, x <= 20_000, y <= 20_000,
+        guard abs(x) <= 20_000, abs(y) <= 20_000,
               bytes.count <= 100 * 1024 * 1024 else {
             warning("A Word floating picture has offsets or image data outside BOLD Writer's safe supported range; it was retained inline.")
             return nil
         }
-        let logicalAnchor: FloatingImage.Anchor = hRef == "character" ? .character : .paragraph
+        let logicalAnchor: FloatingImage.Anchor = !usesSimplePosition && hRef == "character" ? .character : .paragraph
+        // Native records keep a nonnegative fallback frame; the signed Word
+        // offsets remain authoritative when the text anchor is laid out.
         return FloatingImage(assetName: assetName, imageData: bytes, pageIndex: 0, anchor: logicalAnchor,
-                             anchorLocation: 0, x: x, y: y, anchorOffsetX: x,
+                             anchorLocation: 0, x: max(0, x), y: max(0, y), anchorOffsetX: x,
                              anchorOffsetY: y, horizontalPositionReference: xReference,
                              verticalPositionReference: yReference,
                              horizontalAlignment: hAlignment, verticalAlignment: vAlignment,
                              width: cx / 12_700, height: cy / 12_700, rotationDegrees: rotation,
+                             flipHorizontal: flipHorizontal, flipVertical: flipVertical,
                              preservesAspectRatio: preservesAspect,
                              wrapping: wrapping, wrapDistance: topDistance,
                              wrapSide: side, layer: behind ? .behindText : .inFrontOfText,

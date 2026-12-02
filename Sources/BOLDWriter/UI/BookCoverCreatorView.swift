@@ -3781,6 +3781,14 @@ private extension BookCoverCreatorView {
                     Button("Replace Image…") { presentReplaceImage(project.layers[i].id) }
                         .disabled(project.layers[i].locked || project.layers[i].pixelsLocked == true)
                         .help("Replace source pixels while keeping this layer's crop, mask, transform, effects, and position.")
+                    Button("Duplicate Linked Image") { duplicateLinkedImage(project.layers[i].id) }
+                        .help("Place another editable instance of this artwork. Replacing either instance updates their shared image without changing each layer's placement or effects.")
+                    if project.layers[i].linkSourceID != nil {
+                        Button("Make Image Independent") {
+                            _ = applyCoverOperation("unlink-image-source", arguments: ["layerID": project.layers[i].id.uuidString])
+                        }
+                        .help("Keep this layer's current pixels and styling, then stop applying future shared image replacements to it.")
+                    }
                     if project.type == .printFullWrap {
                         let geo=CoverWrapGeometry(project:project)
                         Text("Print Region Placement").font(.caption.bold())
@@ -5795,6 +5803,11 @@ private extension BookCoverCreatorView {
         guard let newID = applyCoverOperation("duplicate",arguments:["layerID":id.uuidString])?.first else { return }
         selectedID = newID; selectedIDs = [newID]
     }
+    private func duplicateLinkedImage(_ id: UUID) {
+        guard let newID = applyCoverOperation("duplicate-linked-image", arguments: ["layerID": id.uuidString])?.first else { return }
+        selectedID = newID
+        selectedIDs = [newID]
+    }
     private func moveLayer(_ delta:Int){
         guard let id = selectedID, let index = project.layers.firstIndex(where:{ $0.id == id }) else { return }
         let next = max(0,min(project.layers.count-1,index+delta))
@@ -6423,9 +6436,13 @@ private extension BookCoverCreatorView {
                 guard project.layers.first(where: { $0.id == layerID }) == layer else {
                     throw WriterError.message("The image layer changed while the file picker was open. Choose it again.")
                 }
+                guard let pixels = replacement.imageData else {
+                    throw WriterError.message("The replacement image has no decoded pixels.")
+                }
+                let updatedLayers = try CoverEditorEngine.replacingSharedImageContents(
+                    in: project.layers, selectedID: layerID, data: pixels)
                 updateProject { project in
-                    guard let index = project.layers.firstIndex(where: { $0.id == layerID }) else { return }
-                    project.layers[index] = replacement
+                    project.layers = updatedLayers
                 }
                 selectedID = layerID
                 selectedIDs = [layerID]

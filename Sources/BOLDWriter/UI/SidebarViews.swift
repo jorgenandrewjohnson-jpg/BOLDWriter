@@ -1674,6 +1674,7 @@ private struct FloatingImageInspector: View {
             if horizontal {
                 image.anchorOffsetX = coordinate - Double(anchorCoordinate)
                 image.horizontalPositionReference = .anchor
+                image.anchorCoordinateVersion = 2
                 image.horizontalAlignment = nil
                 if image.anchorOffsetY == nil { image.anchorOffsetY = 0 }
             } else {
@@ -1712,7 +1713,16 @@ private struct FloatingImageInspector: View {
         }
         if selected.anchor == .paragraph || selected.anchor == .character {
             let stored = horizontal ? selected.anchorOffsetX : selected.anchorOffsetY
-            if let stored { return stored }
+            if let stored {
+                if horizontal, selected.anchorCoordinateVersion == nil,
+                   selected.horizontalPositionReference == nil || selected.horizontalPositionReference == .anchor,
+                   let canvas, let resolved = resolvedSelected,
+                   canvas.pages.indices.contains(resolved.pageIndex),
+                   let geometry = canvas.pages[resolved.pageIndex].pageGeometry {
+                    return stored + Double(geometry.resolvingPhysicalPage(resolved.pageIndex + 1).contentOrigin.x)
+                }
+                return stored
+            }
             guard let canvas,
                   let target = canvas.physicalAnchorOrigin(anchor: selected.anchor, location: selected.anchorLocation),
                   let resolved = resolvedSelected else { return horizontal ? selected.x : selected.y }
@@ -1736,19 +1746,32 @@ private struct FloatingImageInspector: View {
             storePhysicalPageCoordinate(value + Double(frameOrigin), in: &image,
                                         canvas: canvas, horizontal: horizontal)
         } else if image.anchor == .paragraph || image.anchor == .character {
+            let needsLegacyXConversion = image.anchorCoordinateVersion == nil
+                && (image.horizontalPositionReference == nil || image.horizontalPositionReference == .anchor)
+            let legacyMargin: Double
+            if needsLegacyXConversion {
+                guard let canvas, let resolved = canvas.resolvedFloatingImage(image),
+                      canvas.pages.indices.contains(resolved.pageIndex),
+                      let geometry = canvas.pages[resolved.pageIndex].pageGeometry else { return }
+                legacyMargin = Double(geometry.resolvingPhysicalPage(resolved.pageIndex + 1).contentOrigin.x)
+            } else {
+                legacyMargin = 0
+            }
             let currentX: Double
             let currentY: Double
             if let canvas,
                let target = canvas.physicalAnchorOrigin(anchor: image.anchor, location: image.anchorLocation),
                let resolved = canvas.resolvedFloatingImage(image) {
-                currentX = image.anchorOffsetX ?? (resolved.x - Double(target.origin.x))
+                currentX = image.anchorOffsetX.map { $0 + legacyMargin }
+                    ?? (resolved.x - Double(target.origin.x))
                 currentY = image.anchorOffsetY ?? (resolved.y - Double(target.origin.y))
             } else {
-                currentX = image.anchorOffsetX ?? image.x
+                currentX = image.anchorOffsetX.map { $0 + legacyMargin } ?? image.x
                 currentY = image.anchorOffsetY ?? image.y
             }
             image.anchorOffsetX = horizontal ? value : currentX
             image.anchorOffsetY = horizontal ? currentY : value
+            image.anchorCoordinateVersion = 2
             if horizontal { image.horizontalAlignment = nil }
             else { image.verticalAlignment = nil }
         } else if horizontal {
@@ -1767,10 +1790,10 @@ private struct FloatingImageInspector: View {
             guard let selected else { return "offset" }
             let reference = horizontal ? selected.horizontalPositionReference : selected.verticalPositionReference
             if horizontal, let alignment = selected.horizontalAlignment {
-                return "\((reference == .margins) ? "margins" : "page"):" + alignment.rawValue
+                return "\(reference?.rawValue ?? "page"):" + alignment.rawValue
             }
             if !horizontal, let alignment = selected.verticalAlignment {
-                return "\((reference == .margins) ? "margins" : "page"):" + alignment.rawValue
+                return "\(reference?.rawValue ?? "page"):" + alignment.rawValue
             }
             return "offset"
         }, set: { choice in
@@ -1783,7 +1806,7 @@ private struct FloatingImageInspector: View {
                 } else {
                     let pieces = choice.split(separator: ":", maxSplits: 1).map(String.init)
                     guard pieces.count == 2 else { return }
-                    let reference: FloatingImage.PositionReference = pieces[0] == "margins" ? .margins : .page
+                    guard let reference = FloatingImage.PositionReference(rawValue: pieces[0]) else { return }
                     if horizontal, let alignment = FloatingImage.HorizontalAlignment(rawValue: pieces[1]) {
                         image.horizontalPositionReference = reference
                         image.horizontalAlignment = alignment
@@ -1925,6 +1948,12 @@ private struct FloatingImageInspector: View {
                     Text("Margin left").tag("margins:left")
                     Text("Margin center").tag("margins:center")
                     Text("Margin right").tag("margins:right")
+                    Text("Left margin left").tag("leftMargin:left")
+                    Text("Left margin center").tag("leftMargin:center")
+                    Text("Left margin right").tag("leftMargin:right")
+                    Text("Right margin left").tag("rightMargin:left")
+                    Text("Right margin center").tag("rightMargin:center")
+                    Text("Right margin right").tag("rightMargin:right")
                 }
                 .accessibilityIdentifier("floatingImageHorizontalAlignment")
                 Picker("Vertical position", selection: alignmentChoiceBinding(horizontal: false)) {
@@ -1935,6 +1964,12 @@ private struct FloatingImageInspector: View {
                     Text("Margin top").tag("margins:top")
                     Text("Margin center").tag("margins:center")
                     Text("Margin bottom").tag("margins:bottom")
+                    Text("Top margin top").tag("topMargin:top")
+                    Text("Top margin center").tag("topMargin:center")
+                    Text("Top margin bottom").tag("topMargin:bottom")
+                    Text("Bottom margin top").tag("bottomMargin:top")
+                    Text("Bottom margin center").tag("bottomMargin:center")
+                    Text("Bottom margin bottom").tag("bottomMargin:bottom")
                 }
                 .accessibilityIdentifier("floatingImageVerticalAlignment")
                 if selectedIsTextAnchored {
@@ -1984,6 +2019,16 @@ private struct FloatingImageInspector: View {
                 }
                 Toggle("Maintain aspect ratio", isOn: valueBinding(\.preservesAspectRatio))
                 TextField("Rotation (degrees)", value: valueBinding(\.rotationDegrees), format: .number.precision(.fractionLength(0...1)))
+                HStack {
+                    Toggle("Flip horizontally", isOn: Binding(
+                        get: { selected.isFlippedHorizontally },
+                        set: { flipped in update({ $0.flipHorizontal = flipped }, action: "Flip Floating Image") }
+                    ))
+                    Toggle("Flip vertically", isOn: Binding(
+                        get: { selected.isFlippedVertically },
+                        set: { flipped in update({ $0.flipVertical = flipped }, action: "Flip Floating Image") }
+                    ))
+                }
                 Picker("Anchor", selection: Binding(get: { selected.anchor }, set: setAnchor)) {
                     ForEach(FloatingImage.Anchor.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                 }

@@ -27,6 +27,14 @@ jobs:
         run: |
           swift test -j 1 --filter DOCXImageTests
           swift test -j 1 --filter FloatingImageLayoutTests
+      - name: Document safety and recovery regressions
+        env:
+          TMPDIR: /tmp
+        run: |
+          swift test -j 1 --filter DOCXWritableDocumentTests
+          swift test -j 1 --filter PersistenceTests
+          swift test -j 1 --filter AtomicExportRecoveryTests
+          swift test -j 1 --filter DocumentAnalysisTests
       - name: Cover and publishing regressions
         env:
           TMPDIR: /tmp

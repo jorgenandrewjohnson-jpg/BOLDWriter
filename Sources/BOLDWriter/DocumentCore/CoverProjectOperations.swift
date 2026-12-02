@@ -11,7 +11,7 @@ enum CoverProjectOperations {
 
     static let operations = ["psd-import", "move", "scale", "rotate", "crop", "align", "fit-panel", "group", "ungroup", "guide-add", "guide-clear",
                              "canvas-resize", "mask-add", "mask-invert", "mask-remove", "mask-apply",
-                             "smart-embed", "smart-rasterize", "duplicate", "delete", "reorder"]
+                             "smart-embed", "smart-rasterize", "duplicate", "duplicate-linked-image", "unlink-image-source", "delete", "reorder"]
 
     static func replace(_ layer: CoverLayer, in project: inout CoverProject) throws {
         guard let i = project.layers.firstIndex(where: { $0.id == layer.id }) else {
@@ -219,6 +219,16 @@ enum CoverProjectOperations {
             guard !selected.contains(where: { $0.kind == .group }) else { throw WriterError.message("Duplicate group members explicitly.") }
             let copies = CoverEditorEngine.duplicateLinkedLayers(&next.layers,ids:ids)
             result = next.layers.filter { copies.contains($0.id) }.map(\.id)
+        case "duplicate-linked-image":
+            let i = try single()
+            let copy = try CoverEditorEngine.duplicateImageSharingSource(&next.layers, sourceID: next.layers[i].id)
+            result = [copy]
+        case "unlink-image-source":
+            let i = try single()
+            guard next.layers[i].kind == .image, next.layers[i].linkSourceID != nil else {
+                throw WriterError.message("Select a linked image copy to make it independent.")
+            }
+            next.layers[i].linkSourceID = nil
         case "delete":
             guard !next.layers.contains(where: { ids.contains($0.id) && $0.kind == .group }) else { throw WriterError.message("Ungroup before deleting a group.") }
             next.layers.removeAll { ids.contains($0.id) }

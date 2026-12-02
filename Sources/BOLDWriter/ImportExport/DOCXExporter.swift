@@ -3259,9 +3259,9 @@ if !endnotes.isEmpty {
             guard image.anchor == .page || image.anchor == .margins || (image.anchorOffsetX != nil && image.anchorOffsetY != nil) else {
                 throw WriterError.message("This text-anchored image has no stable anchor offsets and cannot be exported without changing its placement.")
             }
-            guard image.horizontalAlignment == nil || image.horizontalPositionReference == .page || image.horizontalPositionReference == .margins,
-                  image.verticalAlignment == nil || image.verticalPositionReference == .page || image.verticalPositionReference == .margins else {
-                throw WriterError.message("Word alignment is supported only relative to page or margins. Choose a fixed position or a supported reference frame before exporting.")
+            guard image.horizontalAlignment == nil || [.page, .margins, .leftMargin, .rightMargin].contains(image.horizontalPositionReference),
+                  image.verticalAlignment == nil || [.page, .margins, .topMargin, .bottomMargin].contains(image.verticalPositionReference) else {
+                throw WriterError.message("Word alignment uses an unsupported reference frame. Choose a fixed position or a supported margin frame before exporting.")
             }
             let wrapDistances = image.effectiveWrapDistances
             guard wrapDistances.values.allSatisfy({ $0.isFinite && (0...288).contains($0) }) else {
@@ -3301,6 +3301,10 @@ if !endnotes.isEmpty {
                 switch reference {
                 case .page: return "page"
                 case .margins: return "margin"
+                case .leftMargin: return "leftMargin"
+                case .rightMargin: return "rightMargin"
+                case .topMargin: return "topMargin"
+                case .bottomMargin: return "bottomMargin"
                 case .paragraph: return "paragraph"
                 case .character: return "character"
                 case .line: return "line"
@@ -3311,8 +3315,9 @@ if !endnotes.isEmpty {
             let actualVReference = wordReference(image.verticalPositionReference, fallback: vReference)
             let actualX = image.anchorOffsetX ?? x
             let actualY = image.anchorOffsetY ?? y
-            guard actualX.isFinite, actualY.isFinite, actualX >= 0, actualY >= 0, actualX <= 20_000, actualY <= 20_000 else {
-                throw WriterError.message("This floating image has a negative or out-of-range DOCX position offset that cannot be represented safely.")
+            guard actualX.isFinite, actualY.isFinite,
+                  abs(actualX) <= 20_000, abs(actualY) <= 20_000 else {
+                throw WriterError.message("This floating image has a DOCX position offset outside BOLD Writer's safe supported range.")
             }
             let cx = Int((image.width * 12_700).rounded())
             let cy = Int((image.height * 12_700).rounded())
@@ -3331,6 +3336,7 @@ if !endnotes.isEmpty {
                 verticalPosition = "<wp:posOffset>\(yEmu)</wp:posOffset>"
             }
             let rotation = Int((image.rotationDegrees * 60_000).rounded())
+            let pictureTransformFlags = "flipH=\"\(image.isFlippedHorizontally ? 1 : 0)\" flipV=\"\(image.isFlippedVertically ? 1 : 0)\""
             let behind = image.layer == .behindText ? 1 : 0
             let wrap: String
             switch image.wrapping {
@@ -3375,7 +3381,7 @@ if !endnotes.isEmpty {
                 cropXML = ""
             }
             return """
-            <w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" \(insets) simplePos="0" relativeHeight="\(max(0, image.zOrder))" behindDoc="\(behind)" locked="\(image.positionLocked ? 1 : 0)" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="\(actualHReference)">\(horizontalPosition)</wp:positionH><wp:positionV relativeFrom="\(actualVReference)">\(verticalPosition)</wp:positionV><wp:extent cx="\(cx)" cy="\(cy)"/><wp:effectExtent l="0" t="0" r="0" b="0"/>\(wrap)<wp:docPr id="\(id)" name="\(attribute(name))"\(altAttributes)/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="\(image.preservesAspectRatio ? 1 : 0)"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="\(id)" name="\(attribute(name))"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="\(relationshipID)"/>\(cropXML)<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="\(rotation)"><a:off x="0" y="0"/><a:ext cx="\(cx)" cy="\(cy)"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>
+            <w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" \(insets) simplePos="0" relativeHeight="\(max(0, image.zOrder))" behindDoc="\(behind)" locked="\(image.positionLocked ? 1 : 0)" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="\(actualHReference)">\(horizontalPosition)</wp:positionH><wp:positionV relativeFrom="\(actualVReference)">\(verticalPosition)</wp:positionV><wp:extent cx="\(cx)" cy="\(cy)"/><wp:effectExtent l="0" t="0" r="0" b="0"/>\(wrap)<wp:docPr id="\(id)" name="\(attribute(name))"\(altAttributes)/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="\(image.preservesAspectRatio ? 1 : 0)"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="\(id)" name="\(attribute(name))"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="\(relationshipID)"/>\(cropXML)<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="\(rotation)" \(pictureTransformFlags)><a:off x="0" y="0"/><a:ext cx="\(cx)" cy="\(cy)"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>
             """
         }
 

@@ -15,7 +15,7 @@ final class PDFImportTests: XCTestCase {
         )
     }
 
-    func testSuppliedPDFImportsWhenConfigured() throws {
+    func testRealManuscriptPDFImportsWhenConfigured() throws {
         guard
             let path =
                 ProcessInfo
@@ -49,9 +49,9 @@ final class PDFImportTests: XCTestCase {
                 )
             )
 
-        XCTAssertGreaterThan(
+        XCTAssertEqual(
             pdf.pageCount,
-            0
+            535
         )
 
         let document =
@@ -65,7 +65,32 @@ final class PDFImportTests: XCTestCase {
                     .pdf
             )
 
-        XCTAssertGreaterThan(document.text.length, 0)
+        XCTAssertGreaterThan(
+            document.text.length,
+            100_000
+        )
+
+        let lower =
+            document.text.string
+                .lowercased()
+
+        XCTAssertTrue(
+            lower.contains(
+                "understanding"
+            )
+        )
+
+        XCTAssertTrue(
+            lower.contains(
+                "revelation"
+            )
+        )
+
+        XCTAssertTrue(
+            lower.contains(
+                "jorgen"
+            )
+        )
     }
 }
 

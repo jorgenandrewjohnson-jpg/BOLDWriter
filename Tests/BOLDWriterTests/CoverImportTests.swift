@@ -101,6 +101,91 @@ final class CoverImportTests: XCTestCase {
         XCTAssertEqual(layer.imageData, red)
     }
 
+    @MainActor
+    func testLinkedImageCopiesShareReplacementButKeepIndependentLayoutAndUndo() throws {
+        let red = try fixture()
+        let blue = try solidPNG(width: 60, height: 30,
+            color: NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1))
+        var project = CoverProject(width: 2, height: 3)
+        project.dpi = 72
+        var root = CoverLayer(kind: .image, name: "Shared artwork",
+            frame: CoverRect(x: 0.1, y: 0.15, width: 0.4, height: 0.3))
+        root.imageData = red
+        project.layers = [root]
+        let firstID = try XCTUnwrap(CoverProjectOperations.apply("duplicate-linked-image", to: &project,
+            arguments: ["layerID": root.id.uuidString]).first)
+        let secondID = try XCTUnwrap(CoverProjectOperations.apply("duplicate-linked-image", to: &project,
+            arguments: ["layerID": firstID.uuidString]).first)
+        let detachedID = try XCTUnwrap(CoverProjectOperations.apply("duplicate-linked-image", to: &project,
+            arguments: ["layerID": secondID.uuidString]).first)
+        let independentID = try XCTUnwrap(CoverProjectOperations.apply("duplicate", to: &project,
+            arguments: ["layerID": firstID.uuidString]).first)
+        XCTAssertEqual(project.layers.first(where: { $0.id == firstID })?.linkSourceID, root.id)
+        XCTAssertEqual(project.layers.first(where: { $0.id == secondID })?.linkSourceID, root.id)
+        XCTAssertNil(project.layers.first(where: { $0.id == independentID })?.linkSourceID)
+        _ = try CoverProjectOperations.apply("unlink-image-source", to: &project,
+            arguments: ["layerID": detachedID.uuidString])
+        XCTAssertNil(project.layers.first(where: { $0.id == detachedID })?.linkSourceID)
+
+        for (id, frame) in [
+            (root.id, CoverRect(x: 0.05, y: 0.1, width: 0.2, height: 0.2)),
+            (firstID, CoverRect(x: 0.35, y: 0.1, width: 0.2, height: 0.2)),
+            (secondID, CoverRect(x: 0.65, y: 0.1, width: 0.2, height: 0.2)),
+            (independentID, CoverRect(x: 0.05, y: 0.6, width: 0.2, height: 0.2)),
+            (detachedID, CoverRect(x: 0.35, y: 0.6, width: 0.2, height: 0.2))
+        ] {
+            let index = try XCTUnwrap(project.layers.firstIndex(where: { $0.id == id }))
+            project.layers[index].frame = frame
+        }
+        let secondIndex = try XCTUnwrap(project.layers.firstIndex(where: { $0.id == secondID }))
+        project.layers[secondIndex].rotation = 23
+        project.layers[secondIndex].sourceCrop = CoverRect(x: 0.1, y: 0.2, width: 0.7, height: 0.6)
+        let originalLayout = project.layers.map { ($0.id, $0.frame, $0.rotation, $0.sourceCrop) }
+        var undo = [CoverProjectHistory.snapshot(project)], redo: [CoverProject] = []
+        project.layers = try CoverEditorEngine.replacingSharedImageContents(
+            in: project.layers, selectedID: firstID, data: blue)
+        for id in [root.id, firstID, secondID] {
+            XCTAssertEqual(project.layers.first(where: { $0.id == id })?.imageData, blue)
+        }
+        XCTAssertEqual(project.layers.first(where: { $0.id == independentID })?.imageData, red)
+        XCTAssertEqual(project.layers.first(where: { $0.id == detachedID })?.imageData, red)
+        for (before, after) in zip(originalLayout, project.layers) {
+            XCTAssertEqual(before.0, after.id)
+            XCTAssertEqual(before.1, after.frame)
+            XCTAssertEqual(before.2, after.rotation)
+            XCTAssertEqual(before.3, after.sourceCrop)
+        }
+        let rendered = try XCTUnwrap(NSBitmapImageRep(data: CoverArtwork.export(project, format: "png")))
+        var bluePixels = 0, redPixels = 0
+        for y in stride(from: 0, to: rendered.pixelsHigh, by: 2) {
+            for x in stride(from: 0, to: rendered.pixelsWide, by: 2) {
+                guard let color = rendered.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                if color.blueComponent > 0.8 && color.redComponent < 0.2 { bluePixels += 1 }
+                if color.redComponent > 0.8 && color.blueComponent < 0.2 { redPixels += 1 }
+            }
+        }
+        XCTAssertGreaterThan(bluePixels, 50, "Linked instances must reach the rendered cover.")
+        XCTAssertGreaterThan(redPixels, 20, "Ordinary duplicates must keep their independent source.")
+        CoverProjectHistory.undo(project: &project, undo: &undo, redo: &redo)
+        XCTAssertEqual(project.layers.first(where: { $0.id == secondID })?.imageData, red)
+        CoverProjectHistory.redo(project: &project, undo: &undo, redo: &redo)
+        XCTAssertEqual(project.layers.first(where: { $0.id == secondID })?.imageData, blue)
+
+        var metadata = DocumentMetadata(title: "Disposable linked cover")
+        metadata.coverProjects = [project]
+        metadata.activeCoverProjectID = project.id
+        let wrapper = try BOLDWriterDocument.packageWrapper(text: NSAttributedString(string: "Cover proof"), metadata: metadata)
+        let saved = try BOLDWriterDocument(fileWrapper: wrapper, contentType: .boldWriterDocument)
+        XCTAssertEqual(saved.metadata.coverProjects?.first?.layers, project.layers)
+
+        let prior = project.layers
+        let rootIndex = try XCTUnwrap(project.layers.firstIndex(where: { $0.id == root.id }))
+        project.layers[rootIndex].pixelsLocked = true
+        XCTAssertThrowsError(try CoverEditorEngine.replacingSharedImageContents(
+            in: project.layers, selectedID: secondID, data: red))
+        XCTAssertEqual(project.layers[rootIndex].imageData, prior[rootIndex].imageData)
+    }
+
     func testOpeningPhotoshopCompositeCreatesPixelMatchedEditableCover() throws {
         let photoshop=UTType(importedAs:"com.adobe.photoshop-image",conformingTo:.image)
         guard Set(CGImageSourceCopyTypeIdentifiers() as! [String]).contains(photoshop.identifier),

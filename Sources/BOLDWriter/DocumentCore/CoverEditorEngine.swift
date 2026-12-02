@@ -415,6 +415,53 @@ enum CoverEditorEngine {
         replacement.psdRasterPixelBasis = nil
         return replacement
     }
+
+    /// A linked image copy keeps its own placement and effects, but shares
+    /// embedded source pixels for the Replace Image command. Independently
+    /// implemented in Swift after reviewing PhotoCraft's shared-source command
+    /// in storytold/photocraft@e59dcc9c4496328217be95579707cc5f9b4debb0,
+    /// crates/engine/src/cmd/smart_cmds/contents.rs (Apache-2.0).
+    static func duplicateImageSharingSource(_ layers: inout [CoverLayer], sourceID: UUID) throws -> UUID {
+        guard let source = layers.first(where: { $0.id == sourceID }), source.kind == .image,
+              let sourceBytes = source.imageData else {
+            throw WriterError.message("Select an image layer to create a linked image copy.")
+        }
+        let rootID = source.linkSourceID ?? source.id
+        guard let root = layers.first(where: { $0.id == rootID }), root.kind == .image,
+              root.linkSourceID == nil, root.imageData == sourceBytes else {
+            throw WriterError.message("The linked image source is missing or inconsistent.")
+        }
+        let copiedIDs = duplicateLinkedLayers(&layers, ids: [sourceID])
+        guard let copyID = copiedIDs.first, let index = layers.firstIndex(where: { $0.id == copyID }) else {
+            throw WriterError.message("The linked image copy could not be created.")
+        }
+        layers[index].linkSourceID = rootID
+        return copyID
+    }
+
+    /// Validate every instance before changing any pixels. The caller records
+    /// the returned project in one undo transaction, including all copies.
+    static func replacingSharedImageContents(in layers: [CoverLayer], selectedID: UUID, data: Data) throws -> [CoverLayer] {
+        guard let selected = layers.first(where: { $0.id == selectedID }), selected.kind == .image else {
+            throw WriterError.message("Select an image layer before replacing its artwork.")
+        }
+        let rootID = selected.linkSourceID ?? selected.id
+        guard let root = layers.first(where: { $0.id == rootID }), root.kind == .image,
+              root.linkSourceID == nil else {
+            throw WriterError.message("The linked image source is missing or invalid.")
+        }
+        let memberIndices = layers.indices.filter { layers[$0].id == rootID || layers[$0].linkSourceID == rootID }
+        guard memberIndices.allSatisfy({ layers[$0].kind == .image && !layers[$0].locked && layers[$0].pixelsLocked != true }) else {
+            throw WriterError.message("Unlock every linked image instance before replacing its shared artwork.")
+        }
+        let decoded = try CoverArtwork.decodedRaster(data)
+        var result = layers
+        for index in memberIndices {
+            result[index].imageData = decoded.data
+            result[index].psdRasterPixelBasis = nil
+        }
+        return result
+    }
     static func configureAdjustment(_ layer: inout CoverLayer, kind: CoverAdjustmentKind, values: [String:Double] = [:]) { layer.adjustment=kind;layer.adjustmentValues=values }
     static func newPaintLayer(name:String,project:CoverProject,frame:CoverRect = CoverRect())->CoverLayer { var layer=CoverLayer(kind:.paint,name:name,frame:frame);layer.imageData=try? transparentImage(width:max(1,Int(project.canvasWidth*project.dpi)),height:max(1,Int(project.canvasHeight*project.dpi)));return layer }
 
@@ -8478,6 +8525,9 @@ enum CoverEditorEngine {
 
             copy.id = UUID()
             copy.name += " Copy"
+            // Ordinary Duplicate creates an independent image. The explicit
+            // linked-image command sets this reference on its new copy.
+            copy.linkSourceID = nil
 
             copy.frame.x = min(
                 1 - copy.frame.width,
