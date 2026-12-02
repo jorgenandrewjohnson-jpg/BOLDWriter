@@ -26,7 +26,8 @@ enum FloatingImageRecovery {
         let folder = try directory(root: root)
         let destination = folder.appendingPathComponent("\(digest).boldwriter", isDirectory: true)
         try bytes.write(to: destination, options: .atomic)
-        try prune(folder: folder, keeping: 20)
+        // Retention is best-effort, not part of the committed checkpoint.
+        try? prune(folder: folder, keeping: 20, preserving: destination)
         return destination
     }
 
@@ -53,17 +54,28 @@ enum FloatingImageRecovery {
         return folder
     }
 
-    private static func prune(folder: URL, keeping count: Int) throws {
+    private static func prune(folder: URL, keeping count: Int, preserving destination: URL) throws {
         let urls = try FileManager.default.contentsOfDirectory(at: folder,
-                                                               includingPropertiesForKeys: [.contentModificationDateKey],
+                                                               includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey],
                                                                options: [.skipsHiddenFiles])
-            .filter { $0.pathExtension == "boldwriter" }
+            .filter { url in
+                // Floating-image checkpoints are regular serialized files
+                // named by their SHA-256, not native document directories.
+                guard url.pathExtension == "boldwriter",
+                      url.lastPathComponent != destination.lastPathComponent,
+                      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                      values.isRegularFile == true, values.isSymbolicLink == false else { return false }
+                let stem = url.deletingPathExtension().lastPathComponent
+                return stem.utf8.count == 64 && stem.utf8.allSatisfy {
+                    (48...57).contains($0) || (97...102).contains($0)
+                }
+            }
             .sorted {
                 let left = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let right = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 return left > right
             }
-        for stale in urls.dropFirst(count) { try? FileManager.default.removeItem(at: stale) }
+        for stale in urls.dropFirst(max(0, count - 1)) { try? FileManager.default.removeItem(at: stale) }
     }
 }
 

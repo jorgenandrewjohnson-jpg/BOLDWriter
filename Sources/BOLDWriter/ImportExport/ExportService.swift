@@ -173,6 +173,7 @@ struct AtomicExportFileWriter {
     )
 
     func write(_ data: Data, to destination: URL) throws {
+        try Self.validateDestination(destination)
         let prefix = ".\(destination.lastPathComponent).boldwriter-export-"
         removeAbandonedStages(in: destination.deletingLastPathComponent(), prefix: prefix)
         let temporary = destination.deletingLastPathComponent().appendingPathComponent(
@@ -180,10 +181,26 @@ struct AtomicExportFileWriter {
         )
         defer { try? remove(temporary) }
         try writeStaged(data, temporary)
+        // Recheck after staging: do not replace a directory or symbolic link
+        // that appeared while the export was being generated.
+        try Self.validateDestination(destination)
         if exists(destination) {
             try replace(destination, temporary)
         } else {
             try move(temporary, destination)
+        }
+    }
+
+    /// Exports are regular files. Never replace a directory, package, or
+    /// symbolic link (including a dangling link) with exported bytes.
+    private static func validateDestination(_ destination: URL) throws {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: destination.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw WriterError.message("Choose a regular file as the export destination. Folders, document packages, and symbolic links cannot be replaced.")
+            }
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // A new regular file can be created at a nonexistent destination.
         }
     }
 
@@ -204,13 +221,17 @@ struct AtomicExportFileWriter {
             guard let values = try? entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]),
                   values.isRegularFile == true, values.isSymbolicLink != true else { continue }
             let suffix = entry.lastPathComponent.dropFirst(prefix.count)
-            let firstComponent = suffix.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).first
+            let components = suffix.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
             let abandoned: Bool
-            if let firstComponent, let ownerPID = Int32(firstComponent) {
+            if components.count == 2,
+               let ownerPID = Int32(components[0]), ownerPID > 0,
+               UUID(uuidString: String(components[1])) != nil {
                 abandoned = !Self.processIsRunning(ownerPID)
-            } else if let modifiedAt = values.contentModificationDate {
+            } else if UUID(uuidString: String(suffix)) != nil,
+                      let modifiedAt = values.contentModificationDate {
                 abandoned = now.timeIntervalSince(modifiedAt) >= 86_400
             } else {
+                // A shared prefix is not proof that this file belongs to us.
                 abandoned = false
             }
             if abandoned { try? remove(entry) }
