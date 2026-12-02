@@ -741,6 +741,64 @@ extension PersistenceTests {
 
 
 extension PersistenceTests {
+    func testDisjointEditsPreserveInteriorSectionAndArtworkAnchors() throws {
+        let original = "AAA\nUnchanged chapter heading\nZZZ"
+        let edited = "+++++\nUnchanged chapter heading\n!"
+        let oldLocation = (original as NSString).range(of: "Unchanged").location
+        let expected = (edited as NSString).range(of: "Unchanged").location
+        for annotated in [false, true] {
+            var metadata = DocumentMetadata()
+            var second = PageSettings()
+            second.headerText = "Chapter header"
+            metadata.sections = [
+                DocumentSection(location: 0, page: metadata.page),
+                DocumentSection(location: oldLocation, page: second, breakType: .continuous)
+            ]
+            metadata.floatingImages = [
+                FloatingImage(assetName: "art.png", imageData: Data([1]), anchor: .paragraph,
+                              anchorLocation: oldLocation, x: 10, y: 20, width: 30, height: 40),
+                FloatingImage(assetName: "deleted.png", imageData: Data([2]), anchor: .character,
+                              anchorLocation: 1, x: 10, y: 20, width: 30, height: 40)
+            ]
+            if annotated {
+                metadata.bookmarks = [DocumentBookmark(name: "Chapter", location: oldLocation)]
+                metadata.comments = [DocumentComment(text: "Review", location: oldLocation, length: 9)]
+            }
+            metadata.rebaseTextAnchors(from: original, to: edited)
+            XCTAssertEqual(metadata.sections?.map(\.location), [0, expected])
+            XCTAssertEqual(metadata.sections?.last?.page.headerText, "Chapter header")
+            XCTAssertEqual(metadata.sections?.last?.breakType, .continuous)
+            XCTAssertEqual(metadata.floatingImages?.first?.anchor, .paragraph)
+            XCTAssertEqual(metadata.floatingImages?.first?.anchorLocation, expected)
+            XCTAssertEqual(metadata.floatingImages?.last?.anchor, .page)
+            if annotated {
+                XCTAssertEqual(metadata.bookmarks.first?.location, expected)
+                XCTAssertEqual(metadata.comments.first?.location, expected)
+                XCTAssertEqual(metadata.comments.first?.length, 9)
+            }
+        }
+    }
+
+    func testUTF16RebasingPreservesRangesAcrossEmojiChangesAndClampsMalformedBookmarks() throws {
+        let original = "😀 Chapter 📖 text"
+        let edited = "😁 Chapter 📚 text"
+        let start = (original as NSString).range(of: "Chapter").location
+        var metadata = DocumentMetadata()
+        metadata.bookmarks = [
+            DocumentBookmark(name: "Chapter", location: start, length: 7),
+            DocumentBookmark(name: "Stale", location: Int.max, length: Int.max)
+        ]
+        metadata.comments = [DocumentComment(text: "Review", location: start, length: 7)]
+        metadata.rebaseTextAnchors(from: original, to: edited)
+        XCTAssertEqual(metadata.bookmarks[0].location, start)
+        XCTAssertEqual(metadata.bookmarks[0].length, 7)
+        XCTAssertEqual(metadata.comments[0].location, start)
+        XCTAssertEqual(metadata.comments[0].length, 7)
+        XCTAssertEqual(metadata.bookmarks[1].location, (edited as NSString).length)
+        XCTAssertEqual(metadata.bookmarks[1].length, 0)
+        XCTAssertNoThrow(try DocumentBookmarks.validate(metadata.bookmarks, textLength: (edited as NSString).length))
+    }
+
     func testDocumentSectionsRebaseAcrossTextEdits() {
         var first =
             PageSettings()
