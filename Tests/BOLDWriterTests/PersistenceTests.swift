@@ -741,6 +741,86 @@ extension PersistenceTests {
 
 
 extension PersistenceTests {
+    func testBulkRangeRebaseMatchesCharacterByCharacterReference() {
+        // Reference the previous affinity semantics across every boundary
+        // and range of varied small texts, including mixed UTF-16 edits.
+        let pairs = [
+            ("abc def ghi", "ABC def XYZ"),
+            ("aaa bbb ccc", "a bbbb cc"),
+            ("😀 Chapter 📖", "😁 Longer Chapter 📚"),
+            ("abcdef", ""),
+            ("", "😀hello"),
+            ("abc", "abcXYZ"),
+            ("abc", "XYZabc"),
+            ("abcdef", "abXYZef"),
+            ("abc123def456ghi", "abcXYZdefQghi"),
+            ("aaaabbbb", "bbbbaaaa")
+        ]
+        for (old, new) in pairs {
+            let oldUnits = Array(old.utf16), newUnits = Array(new.utf16)
+            var prefix = 0
+            while prefix < min(oldUnits.count, newUnits.count) && oldUnits[prefix] == newUnits[prefix] { prefix += 1 }
+            var oldEnd = oldUnits.count, newEnd = newUnits.count
+            while oldEnd > prefix && newEnd > prefix && oldUnits[oldEnd-1] == newUnits[newEnd-1] { oldEnd -= 1; newEnd -= 1 }
+            let difference = Array(newUnits[prefix..<newEnd]).difference(from: Array(oldUnits[prefix..<oldEnd]))
+            var removals: [Int] = [], insertions: [Int] = []
+            for change in difference {
+                switch change {
+                case let .remove(offset, _, _): removals.append(prefix + offset)
+                case let .insert(offset, _, _): insertions.append(prefix + offset)
+                }
+            }
+            removals.sort(by: >); insertions.sort()
+            func reference(_ location: Int, _ length: Int, bookmark: Bool) -> NSRange {
+                var start = location, end = location + length
+                for position in removals {
+                    if start > position { start -= 1 }
+                    if end > position { end -= 1 }
+                }
+                for position in insertions {
+                    if bookmark && start == end {
+                        if start >= position { start += 1; end += 1 }
+                    } else {
+                        if start > position { start += 1 }
+                        if end >= position { end += 1 }
+                    }
+                }
+                return NSRange(location: start, length: end - start)
+            }
+            var metadata = DocumentMetadata()
+            var expectedBookmarks: [NSRange] = [], expectedComments: [NSRange] = []
+            for location in 0...oldUnits.count {
+                for length in 0...(oldUnits.count - location) {
+                    metadata.bookmarks.append(DocumentBookmark(name: "B_\(location)_\(length)", location: location, length: length))
+                    metadata.comments.append(DocumentComment(text: "Review", location: location, length: length))
+                    expectedBookmarks.append(reference(location, length, bookmark: true))
+                    expectedComments.append(reference(location, length, bookmark: false))
+                }
+            }
+            metadata.rebaseTextAnchors(from: old, to: new)
+            XCTAssertEqual(metadata.bookmarks.map { NSRange(location: $0.location, length: $0.length) }, expectedBookmarks, "\(old) → \(new)")
+            XCTAssertEqual(metadata.comments.map { NSRange(location: $0.location, length: $0.length) }, expectedComments, "\(old) → \(new)")
+        }
+    }
+
+    func testLargePasteAndDeletionWithManyAnnotations() {
+        let original = "Chapter begins here"
+        let insertion = String(repeating: "Inserted material. ", count: 50_000)
+        let updated = insertion + original
+        let offset = insertion.utf16.count
+        var metadata = DocumentMetadata()
+        for index in 0..<1_000 {
+            metadata.bookmarks.append(DocumentBookmark(name: "B_\(index)", location: 8, length: 6))
+            metadata.comments.append(DocumentComment(text: "Review", location: 8, length: 6))
+        }
+        metadata.rebaseTextAnchors(from: original, to: updated)
+        XCTAssertTrue(metadata.bookmarks.allSatisfy { $0.location == offset + 8 && $0.length == 6 })
+        XCTAssertTrue(metadata.comments.allSatisfy { $0.location == offset + 8 && $0.length == 6 })
+        metadata.rebaseTextAnchors(from: updated, to: original)
+        XCTAssertTrue(metadata.bookmarks.allSatisfy { $0.location == 8 && $0.length == 6 })
+        XCTAssertTrue(metadata.comments.allSatisfy { $0.location == 8 && $0.length == 6 })
+    }
+
     func testLargeDisjointEditsPreserveUniqueInteriorParagraphs() throws {
         let repeated = String(repeating: "Repeated body text that cannot serve as a unique anchor.\n", count: 3_000)
         let heading = "📖 UNIQUE CHAPTER HEADING\n"
