@@ -944,30 +944,27 @@ extension DocumentMetadata {
         var insertions: [Int] = []
         let detailed = hasRangeAnchors ||
             (oldMiddleLength <= 8_192 && newMiddleLength <= 8_192)
-        if detailed {
-            if oldMiddleLength == 0 {
-                insertions = Array(0..<newMiddleLength)
-            } else if newMiddleLength == 0 {
-                removals = Array(0..<oldMiddleLength)
-            } else {
-                let oldUnits = (prefix..<oldEnd).map { old.character(at: $0) }
-                let newUnits = (prefix..<newEnd).map { new.character(at: $0) }
-                let difference = newUnits.difference(from: oldUnits)
-                for change in difference {
-                    switch change {
-                    case let .remove(offset, _, _): removals.append(offset)
-                    case let .insert(offset, _, _): insertions.append(offset)
-                    }
+        let singleInsertionOrDeletion = oldMiddleLength == 0 || newMiddleLength == 0
+        if detailed && !singleInsertionOrDeletion {
+            let oldUnits = (prefix..<oldEnd).map { old.character(at: $0) }
+            let newUnits = (prefix..<newEnd).map { new.character(at: $0) }
+            let difference = newUnits.difference(from: oldUnits)
+            for change in difference {
+                switch change {
+                case let .remove(offset, _, _): removals.append(offset)
+                case let .insert(offset, _, _): insertions.append(offset)
                 }
-                removals.sort()
-                insertions.sort()
             }
+            removals.sort()
+            insertions.sort()
         }
 
         // Each hunk is in original and final coordinates. Equal runs between
         // hunks are not deleted simply because another edit occurred later.
         var hunks: [(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int)] = []
-        if detailed {
+        if singleInsertionOrDeletion {
+            hunks = [(prefix, oldEnd, prefix, newEnd)]
+        } else if detailed {
             var o = 0, n = 0, r = 0, i = 0
             while o < oldMiddleLength || n < newMiddleLength {
                 let startO = o, startN = n
@@ -985,9 +982,6 @@ extension DocumentMetadata {
                     n += equalCount
                 }
             }
-        } else if oldMiddleLength == 0 || newMiddleLength == 0 {
-            // A single insertion or deletion needs no paragraph matching.
-            hunks = [(prefix, oldEnd, prefix, newEnd)]
         } else {
             // A book-wide edit can contain long unchanged passages between
             // distant replacements. Anchor unique unchanged lines first,
@@ -1087,203 +1081,78 @@ extension DocumentMetadata {
             return
         }
 
-        // Normalize stale or malformed metadata before applying
-        // the edit script so an old file cannot create an
-        // out-of-bounds navigation target.
-        for index in bookmarks.indices {
-            bookmarks[index].location =
-                min(
-                    max(
-                        0,
-                        bookmarks[index]
-                            .location
-                    ),
-                    old.length
-                )
-            bookmarks[index].length = min(max(0, bookmarks[index].length), old.length - bookmarks[index].location)
-        }
-
-        for index in comments.indices {
-            let start =
-                min(
-                    max(
-                        0,
-                        comments[index]
-                            .location
-                    ),
-                    old.length
-                )
-
-            let available =
-                old.length - start
-
-            let length =
-                min(
-                    max(
-                        0,
-                        comments[index]
-                            .length
-                    ),
-                    available
-                )
-
-            comments[index].location =
-                start
-
-            comments[index].length =
-                length
-        }
-
-        // CollectionDifference is applied by removing from the
-        // end toward the beginning, then inserting from the
-        // beginning toward the end. Rebase our anchors in the
-        // same order.
-        for localOffset in removals.reversed() {
-            let position =
-                prefix
-                + localOffset
-
-            for index in bookmarks.indices {
-                if bookmarks[index].length == 0 {
-                    if bookmarks[index].location > position { bookmarks[index].location -= 1 }
-                } else {
-                    var start = bookmarks[index].location
-                    var end = start + bookmarks[index].length
-                    if start > position { start -= 1 }
-                    if end > position { end -= 1 }
-                    bookmarks[index].location = start
-                    bookmarks[index].length = max(0, end - start)
-                }
+        // Apply the same two phases as the original CollectionDifference:
+        // remove from right to left, then insert from left to right. Mapping
+        // whole runs avoids O(changed characters × number of annotations).
+        var removedRuns: [(start: Int, end: Int, before: Int)] = []
+        var insertedRuns: [(position: Int, total: Int)] = []
+        var removed = 0, inserted = 0
+        for hunk in hunks {
+            let deletedLength = hunk.oldEnd - hunk.oldStart
+            if deletedLength > 0 {
+                removedRuns.append((hunk.oldStart, hunk.oldEnd, removed))
+                removed += deletedLength
             }
-
-            for index in comments.indices {
-                var start =
-                    comments[index]
-                        .location
-
-                var end =
-                    start
-                    + comments[index]
-                        .length
-
-                if start > position {
-                    start -= 1
-                }
-
-                if end > position {
-                    end -= 1
-                }
-
-                comments[index]
-                    .location =
-                    start
-
-                comments[index]
-                    .length =
-                    max(
-                        0,
-                        end - start
-                    )
+            let insertedLength = hunk.newEnd - hunk.newStart
+            if insertedLength > 0 {
+                // The insertion's position in the text after all removals,
+                // before any insertions. Adjacent runs can share a position.
+                let position = hunk.newStart - inserted
+                inserted += insertedLength
+                insertedRuns.append((position, inserted))
             }
         }
 
-        for localOffset in insertions {
-            let position =
-                prefix
-                + localOffset
-
-            // A point bookmark has right affinity: text inserted
-            // at the bookmark pushes the bookmark forward so it
-            // stays with the original following content.
-            for index in bookmarks.indices {
-                if bookmarks[index].length == 0 {
-                    if bookmarks[index].location >= position { bookmarks[index].location += 1 }
-                } else {
-                    var start = bookmarks[index].location
-                    var end = start + bookmarks[index].length
-                    if start > position { start += 1 }
-                    if end >= position { end += 1 }
-                    bookmarks[index].location = start
-                    bookmarks[index].length = max(0, end - start)
-                }
+        func afterRemovals(_ boundary: Int) -> Int {
+            var low = 0, high = removedRuns.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if removedRuns[middle].start < boundary { low = middle + 1 }
+                else { high = middle }
             }
+            guard low > 0 else { return boundary }
+            let run = removedRuns[low - 1]
+            return boundary - run.before - (min(boundary, run.end) - run.start)
+        }
 
-            // Comment boundaries are inclusive. Insertions at
-            // either edge become part of the annotated span,
-            // and replacement text remains commented.
-            for index in comments.indices {
-                var start =
-                    comments[index]
-                        .location
-
-                var end =
-                    start
-                    + comments[index]
-                        .length
-
-                if start > position {
-                    start += 1
-                }
-
-                if end >= position {
-                    end += 1
-                }
-
-                comments[index]
-                    .location =
-                    start
-
-                comments[index]
-                    .length =
-                    max(
-                        0,
-                        end - start
-                    )
+        func afterInsertions(_ boundary: Int, rightAffinity: Bool) -> Int {
+            var low = 0, high = insertedRuns.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                let position = insertedRuns[middle].position
+                if position < boundary || (rightAffinity && position == boundary) {
+                    low = middle + 1
+                } else { high = middle }
             }
+            return boundary + (low > 0 ? insertedRuns[low - 1].total : 0)
+        }
+
+        func rebaseRange(location: Int, length: Int, pointBookmark: Bool) -> (Int, Int) {
+            let start = min(max(0, location), oldLength)
+            let end = start + min(max(0, length), oldLength - start)
+            let survivingStart = afterRemovals(start)
+            let survivingEnd = afterRemovals(end)
+            // Point bookmarks, including ranges collapsed by deletion, have
+            // right affinity. Comments include insertion at either boundary.
+            let rightStart = pointBookmark && survivingStart == survivingEnd
+            let mappedStart = min(newLength, afterInsertions(survivingStart, rightAffinity: rightStart))
+            let mappedEnd = min(newLength, afterInsertions(survivingEnd, rightAffinity: true))
+            return (mappedStart, max(0, mappedEnd - mappedStart))
         }
 
         for index in bookmarks.indices {
-            bookmarks[index].location =
-                min(
-                    max(
-                        0,
-                        bookmarks[index]
-                            .location
-                    ),
-                    new.length
-                )
-            bookmarks[index].length = min(max(0, bookmarks[index].length), new.length - bookmarks[index].location)
+            let (location, length) = rebaseRange(location: bookmarks[index].location,
+                                                 length: bookmarks[index].length,
+                                                 pointBookmark: true)
+            bookmarks[index].location = location
+            bookmarks[index].length = length
         }
-
         for index in comments.indices {
-            let start =
-                min(
-                    max(
-                        0,
-                        comments[index]
-                            .location
-                    ),
-                    new.length
-                )
-
-            let available =
-                new.length - start
-
-            let length =
-                min(
-                    max(
-                        0,
-                        comments[index]
-                            .length
-                    ),
-                    available
-                )
-
-            comments[index].location =
-                start
-
-            comments[index].length =
-                length
+            let (location, length) = rebaseRange(location: comments[index].location,
+                                                 length: comments[index].length,
+                                                 pointBookmark: false)
+            comments[index].location = location
+            comments[index].length = length
         }
     }
 }
