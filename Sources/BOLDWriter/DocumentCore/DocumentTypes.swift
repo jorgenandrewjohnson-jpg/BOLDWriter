@@ -905,82 +905,102 @@ extension DocumentMetadata {
             oldEnd -= 1
             newEnd -= 1
         }
-        let delta = newLength - oldLength
+        let hasRangeAnchors = !comments.isEmpty || !bookmarks.isEmpty
+        let oldMiddleLength = oldEnd - prefix
+        let newMiddleLength = newEnd - prefix
+
+        // Work in UTF-16 code units, not sliced Swift Strings: the common
+        // prefix or suffix may end inside a surrogate pair.
+        // Reuse the detailed edit script for annotations. For short changes
+        // in image/section-only documents it also separates disjoint edits.
+        // Preserve the linear fast path for very large image-only rewrites.
+        var removals: [Int] = []
+        var insertions: [Int] = []
+        let detailed = hasRangeAnchors ||
+            (oldMiddleLength <= 8_192 && newMiddleLength <= 8_192)
+        if detailed {
+            if oldMiddleLength == 0 {
+                insertions = Array(0..<newMiddleLength)
+            } else if newMiddleLength == 0 {
+                removals = Array(0..<oldMiddleLength)
+            } else {
+                let oldUnits = (prefix..<oldEnd).map { old.character(at: $0) }
+                let newUnits = (prefix..<newEnd).map { new.character(at: $0) }
+                let difference = newUnits.difference(from: oldUnits)
+                for change in difference {
+                    switch change {
+                    case let .remove(offset, _, _): removals.append(offset)
+                    case let .insert(offset, _, _): insertions.append(offset)
+                    }
+                }
+                removals.sort()
+                insertions.sort()
+            }
+        }
+
+        // Each hunk is in original and final coordinates. Equal runs between
+        // hunks are not deleted simply because another edit occurred later.
+        var hunks: [(oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int)] = []
+        if detailed {
+            var o = 0, n = 0, r = 0, i = 0
+            while o < oldMiddleLength || n < newMiddleLength {
+                let startO = o, startN = n
+                while r < removals.count && removals[r] == o { o += 1; r += 1 }
+                while i < insertions.count && insertions[i] == n { n += 1; i += 1 }
+                if o != startO || n != startN {
+                    hunks.append((prefix + startO, prefix + o, prefix + startN, prefix + n))
+                } else {
+                    let nextO = r < removals.count ? removals[r] : oldMiddleLength
+                    let nextN = i < insertions.count ? insertions[i] : newMiddleLength
+                    let equalCount = min(nextO - o, nextN - n)
+                    // A valid CollectionDifference has equal surviving runs.
+                    guard equalCount > 0 else { break }
+                    o += equalCount
+                    n += equalCount
+                }
+            }
+        } else {
+            hunks = [(prefix, oldEnd, prefix, newEnd)]
+        }
+
+        func mappedLocation(_ location: Int, sectionBoundary: Bool) -> Int? {
+            var delta = 0
+            for hunk in hunks {
+                if location < hunk.oldStart || (sectionBoundary && location == hunk.oldStart) {
+                    return location + delta
+                }
+                if location < hunk.oldEnd {
+                    return sectionBoundary ? hunk.newEnd : nil
+                }
+                delta = hunk.newEnd - hunk.oldEnd
+            }
+            return location + delta
+        }
 
         if var images = floatingImages {
             for index in images.indices where images[index].anchor == .paragraph || images[index].anchor == .character {
                 let location = images[index].anchorLocation
-                if location >= prefix && location < oldEnd {
-                    // Retain the physical position if the target vanished.
+                if let mapped = mappedLocation(location, sectionBoundary: false) {
+                    images[index].anchorLocation = max(0, mapped)
+                } else {
+                    // Only a genuinely removed target falls back to the page.
                     images[index].anchor = .page
                     images[index].anchorLocation = -1
-                } else if location >= oldEnd {
-                    images[index].anchorLocation = max(0, location + delta)
                 }
             }
             floatingImages = images
         }
 
-        // Section anchors retain their original boundary affinity.
         if let currentSections = sections {
-            let rebasedSections =
-                currentSections.map {
-                    section
-                    -> DocumentSection in
-
-                    let oldLocation =
-                        min(
-                            max(
-                                0,
-                                section.location
-                            ),
-                            oldLength
-                        )
-
-                    let newLocation:
-                        Int
-
-                    if oldLocation
-                        <= prefix {
-
-                        // An insertion exactly at a section boundary
-                        // belongs to that following section, so the
-                        // boundary itself stays in place.
-                        newLocation =
-                            oldLocation
-
-                    } else if oldLocation
-                        >= oldEnd {
-
-                        newLocation =
-                            oldLocation
-                            + delta
-
-                    } else {
-
-                        // A boundary consumed by replacement/deletion
-                        // survives at the end of the replacement.
-                        newLocation =
-                            newEnd
-                    }
-
-                    return DocumentSection(
-                        location:
-                            newLocation,
-                        page:
-                            section.page,
-                        breakType: section.breakType
-                    )
-                }
-
-            sections =
-                DocumentSection.normalized(
-                    rebasedSections,
-                    textLength:
-                        newLength,
-                    fallbackPage:
-                        page
+            let rebased = currentSections.map { section in
+                let location = min(max(0, section.location), oldLength)
+                return DocumentSection(
+                    location: mappedLocation(location, sectionBoundary: true) ?? location,
+                    page: section.page,
+                    breakType: section.breakType
                 )
+            }
+            sections = DocumentSection.normalized(rebased, textLength: newLength, fallbackPage: page)
         }
 
         guard
@@ -1003,6 +1023,7 @@ extension DocumentMetadata {
                     ),
                     old.length
                 )
+            bookmarks[index].length = min(max(0, bookmarks[index].length), old.length - bookmarks[index].location)
         }
 
         for index in comments.indices {
@@ -1036,84 +1057,11 @@ extension DocumentMetadata {
                 length
         }
 
-        let oldMiddle =
-            old.substring(
-                with:
-                    NSRange(
-                        location:
-                            prefix,
-                        length:
-                            oldEnd - prefix
-                    )
-            )
-
-        let newMiddle =
-            new.substring(
-                with:
-                    NSRange(
-                        location:
-                            prefix,
-                        length:
-                            newEnd - prefix
-                    )
-            )
-
-        let difference =
-            Array(
-                newMiddle.utf16
-            )
-            .difference(
-                from:
-                    Array(
-                        oldMiddle.utf16
-                    )
-            )
-
-        let removals =
-            difference
-                .compactMap {
-                    change -> Int? in
-
-                    guard
-                        case let .remove(
-                            offset,
-                            _,
-                            _
-                        ) = change
-                    else {
-                        return nil
-                    }
-
-                    return offset
-                }
-                .sorted(
-                    by: >
-                )
-
-        let insertions =
-            difference
-                .compactMap {
-                    change -> Int? in
-
-                    guard
-                        case let .insert(
-                            offset,
-                            _,
-                            _
-                        ) = change
-                    else {
-                        return nil
-                    }
-
-                    return offset
-                }
-                .sorted()
-
         // CollectionDifference is applied by removing from the
         // end toward the beginning, then inserting from the
         // beginning toward the end. Rebase our anchors in the
         // same order.
-        for localOffset in removals {
+        for localOffset in removals.reversed() {
             let position =
                 prefix
                 + localOffset
@@ -1227,6 +1175,7 @@ extension DocumentMetadata {
                     ),
                     new.length
                 )
+            bookmarks[index].length = min(max(0, bookmarks[index].length), new.length - bookmarks[index].location)
         }
 
         for index in comments.indices {
