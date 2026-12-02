@@ -48,6 +48,26 @@ final class FloatingImageLayoutTests: XCTestCase {
                       "Out-of-page Word polygon points must not create unbounded text exclusions.")
     }
 
+    func testFlippedWordPolygonMirrorsNativeTextExclusion() throws {
+        let geometry = try PageGeometry(PageSettings())
+        let triangle = FloatingImage.WrapPolygon(edited: true, points: [
+            .init(x: 0, y: 0), .init(x: 21_600, y: 21_600), .init(x: 0, y: 21_600)
+        ])
+        let image = FloatingImage(assetName: "triangle.png", imageData: try opaquePNG(),
+                                  x: 120, y: 110, width: 90, height: 90,
+                                  wrapping: .tight, wrapDistance: 0, wrapPolygon: triangle)
+        var mirrored = image
+        mirrored.flipHorizontal = true
+        let original = FloatingImageLayout.exclusionPaths(images: [image], pageIndex: 0,
+            geometry: geometry, columnIndex: 0, font: NSFont.systemFont(ofSize: 12))
+        let flipped = FloatingImageLayout.exclusionPaths(images: [mirrored], pageIndex: 0,
+            geometry: geometry, columnIndex: 0, font: NSFont.systemFont(ofSize: 12))
+        XCTAssertFalse(original.isEmpty)
+        XCTAssertFalse(flipped.isEmpty)
+        XCTAssertGreaterThan(try XCTUnwrap(flipped.first?.bounds.minX),
+                             try XCTUnwrap(original.first?.bounds.minX) + 20)
+    }
+
     func testWordFloatingSourceCropKeepsExactEdgesAndRejectsEmptyGeometry() throws {
         let crop = FloatingImage.SourceCrop(left: 12_000, top: 23_000, right: 34_000, bottom: 11_000)
         XCTAssertTrue(crop.hasValidGeometry)
@@ -170,6 +190,10 @@ final class FloatingImageLayoutTests: XCTestCase {
                          zoom: 1.25, viewportWidth: 920)
         canvas.finishPagination()
         XCTAssertNil(canvas.lastLayoutError)
+        let paragraphOrigin = try XCTUnwrap(canvas.physicalAnchorOrigin(anchor: .paragraph,
+                                                                         location: anchorLocation))
+        XCTAssertEqual(paragraphOrigin.origin.x, settings.leftMargin, accuracy: 0.25,
+                       "The first text column starts at the physical margin once, not twice.")
         var anchored = image
         canvas.setAnchorOffsets(for: &anchored, anchor: .paragraph, location: anchorLocation)
         canvas.setFloatingImages([anchored])
@@ -784,6 +808,88 @@ final class FloatingImageLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testSecondColumnArtworkUsesOnePhysicalMarginInEditorAndPDF() throws {
+        _ = NSApplication.shared
+        var settings = PageSettings()
+        settings.paper = .custom
+        settings.customPaperSize = CGSize(width: 396, height: 612)
+        settings.leftMargin = 54
+        settings.rightMargin = 54
+        settings.columnCount = 2
+        settings.columnSpacing = 18
+        let geometry = try PageGeometry(settings)
+        let text = NSAttributedString(string: (0..<100).map { "Column line \($0)\n" }.joined(),
+                                      attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        let canvas = PaginatedEditor(text: text)
+        canvas.configure(printLayout: true, settings: settings, zoom: 1, viewportWidth: 900)
+        canvas.finishPagination()
+        XCTAssertNil(canvas.lastLayoutError)
+        let fullText = text.string as NSString
+        let secondColumn = (0..<100).compactMap { line -> (Int, CGPoint)? in
+            let range = fullText.range(of: "Column line \(line)\n")
+            guard range.location != NSNotFound,
+                  let target = canvas.physicalAnchorOrigin(anchor: .paragraph, location: range.location),
+                  target.pageIndex == 0,
+                  target.origin.x > geometry.columnOriginX(for: 1) - 1 else { return nil }
+            return (range.location, target.origin)
+        }.first
+        let (location, origin) = try XCTUnwrap(secondColumn)
+        XCTAssertEqual(origin.x, geometry.columnOriginX(for: 1), accuracy: 0.25)
+
+        let image = FloatingImage(assetName: "second-column.png", imageData: try opaquePNG(),
+                                  anchor: .paragraph, anchorLocation: location,
+                                  x: 0, y: 0, anchorOffsetX: 8, anchorOffsetY: 4,
+                                  width: 20, height: 10, wrapping: .none)
+        canvas.setFloatingImages([image])
+        canvas.finishPagination()
+        let placed = try XCTUnwrap(canvas.resolvedFloatingImage(image))
+        XCTAssertEqual(placed.x, Double(geometry.columnOriginX(for: 1)) + 8, accuracy: 0.25)
+
+        let pdf = try XCTUnwrap(PDFDocument(data: PDFExporter.data(from: text, settings: settings,
+                                                                    floatingImages: [image])))
+        let pdfImage = try XCTUnwrap(PDFImageGeometryInspection.placements(in: pdf).first)
+        XCTAssertEqual(pdfImage.pageIndex, 0)
+        XCTAssertEqual(pdfImage.bounds.minX, geometry.columnOriginX(for: 1) + 8, accuracy: 0.25)
+    }
+
+    @MainActor
+    func testLegacyTextAnchorOffsetKeepsItsVisiblePositionAndUpgradesOnReanchor() throws {
+        _ = NSApplication.shared
+        let settings = PageSettings()
+        let geometry = try PageGeometry(settings)
+        let image = FloatingImage(assetName: "legacy-anchor.png", imageData: try opaquePNG(),
+                                  anchor: .paragraph, anchorLocation: 0,
+                                  x: 72, y: 100, anchorOffsetX: -72, anchorOffsetY: 28,
+                                  width: 30, height: 20, wrapping: .none)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(image)) as? [String: Any])
+        payload.removeValue(forKey: "anchorCoordinateVersion")
+        let legacy = try JSONDecoder().decode(FloatingImage.self, from: JSONSerialization.data(withJSONObject: payload))
+        XCTAssertNil(legacy.anchorCoordinateVersion)
+        let placed = FloatingImageLayout.positionedAtAnchor(legacy, pageIndex: 0,
+            origin: geometry.contentOrigin, pageContentOrigin: geometry.contentOrigin, pageGeometry: geometry)
+        XCTAssertEqual(placed.x, 72, accuracy: 0.01,
+                       "An older document's stored offset must not move its artwork after the column-origin fix.")
+
+        let text = NSAttributedString(string: "Legacy anchor paragraph.",
+                                      attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        var metadata = DocumentMetadata()
+        metadata.floatingImages = [legacy]
+        let package = try BOLDWriterDocument.packageWrapper(text: text, metadata: metadata)
+        let reopened = try BOLDWriterDocument(fileWrapper: package, contentType: .boldWriterDocument)
+        XCTAssertNil(reopened.metadata.floatingImages?.first?.anchorCoordinateVersion)
+
+        let canvas = PaginatedEditor(text: reopened.text)
+        canvas.configure(printLayout: true, settings: settings, zoom: 1, viewportWidth: 900)
+        canvas.setFloatingImages([legacy])
+        canvas.finishPagination()
+        XCTAssertEqual(try XCTUnwrap(canvas.resolvedFloatingImage(legacy)).x, 72, accuracy: 0.25)
+        var upgraded = legacy
+        canvas.setAnchorOffsets(for: &upgraded, anchor: .paragraph, location: 0)
+        XCTAssertEqual(upgraded.anchorCoordinateVersion, 2)
+        XCTAssertEqual(try XCTUnwrap(canvas.resolvedFloatingImage(upgraded)).x, 72, accuracy: 0.25)
+    }
+
+    @MainActor
     func testParagraphAnchorPhysicalPageAndPositionFollowLargeTextInsertion() throws {
         _ = NSApplication.shared
         let line = "The anchored photograph follows this paragraph.\n"
@@ -812,24 +918,25 @@ final class FloatingImageLayoutTests: XCTestCase {
         let savedImage = try XCTUnwrap(reopenedMetadata.floatingImages?.first)
         let editedCanvas = PaginatedEditor(text: NSAttributedString(string: edited, attributes: [.font: font]))
         editedCanvas.configure(printLayout: true, settings: PageSettings(), zoom: 1, viewportWidth: 900)
+        editedCanvas.finishPagination()
+        let baseAfter = try XCTUnwrap(editedCanvas.physicalAnchorOrigin(anchor: savedImage.anchor,
+                                                                        location: savedImage.anchorLocation))
         editedCanvas.setFloatingImages([savedImage])
         editedCanvas.finishPagination()
-        let after = try XCTUnwrap(editedCanvas.physicalAnchorOrigin(anchor: savedImage.anchor,
-                                                                   location: savedImage.anchorLocation))
-        let resolved = FloatingImageLayout.positionedAtAnchor(savedImage, pageIndex: after.pageIndex,
-                                                               origin: after.origin)
-        XCTAssertGreaterThan(after.pageIndex, before.pageIndex)
+        let resolved = FloatingImageLayout.positionedAtAnchor(savedImage, pageIndex: baseAfter.pageIndex,
+                                                               origin: baseAfter.origin)
+        XCTAssertGreaterThan(baseAfter.pageIndex, before.pageIndex)
         XCTAssertEqual(savedImage.pageIndex, before.pageIndex,
                        "The persisted page/anchor record remains logical input; resolution is transient.")
         let inspectorGeometry = try XCTUnwrap(editedCanvas.resolvedFloatingImage(savedImage))
-        XCTAssertEqual(inspectorGeometry.pageIndex, after.pageIndex,
+        XCTAssertEqual(inspectorGeometry.pageIndex, baseAfter.pageIndex,
                        "Inspector page display must use the image's actual resolved physical page.")
         XCTAssertEqual(inspectorGeometry.x, resolved.x, accuracy: 0.01)
         XCTAssertEqual(inspectorGeometry.y, resolved.y, accuracy: 0.01)
         XCTAssertEqual(savedImage.pageIndex, before.pageIndex,
                        "A read-only inspector query must not rewrite stored anchor state.")
-        XCTAssertEqual(resolved.x, Double(after.origin.x) + 24, accuracy: 0.01)
-        XCTAssertEqual(resolved.y, Double(after.origin.y) + 18, accuracy: 0.01)
+        XCTAssertEqual(resolved.x, Double(baseAfter.origin.x) + 24, accuracy: 0.01)
+        XCTAssertEqual(resolved.y, Double(baseAfter.origin.y) + 18, accuracy: 0.01)
         XCTAssertEqual(editedCanvas.flow.storage.string, edited)
         var pdfRanges: [NSRange] = []
         let pdf = try PDFExporter.data(from: NSAttributedString(string: edited, attributes: [.font: font]),
@@ -1319,6 +1426,47 @@ final class FloatingImageLayoutTests: XCTestCase {
         XCTAssertGreaterThan(center.redComponent, 0.8)
         XCTAssertLessThan(center.greenComponent, 0.2)
         XCTAssertLessThan(center.blueComponent, 0.2)
+    }
+
+    @MainActor
+    func testHorizontalFlipMatchesEditorPixelsAndPDFImageTransform() throws {
+        _ = NSApplication.shared
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 20,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        for y in 0..<20 {
+            for x in 0..<40 {
+                bitmap.setColor(x < 20
+                    ? NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1)
+                    : NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1), atX: x, y: y)
+            }
+        }
+        let bytes = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let text = NSAttributedString(string: "A mirrored floating illustration.\n")
+        let plain = FloatingImage(assetName: "two-colors.png", imageData: bytes,
+                                  x: 90, y: 120, width: 80, height: 40)
+        var flipped = plain
+        flipped.flipHorizontal = true
+
+        let canvas = PaginatedEditor(text: text)
+        canvas.configure(printLayout: true, settings: PageSettings(), zoom: 1, viewportWidth: 900)
+        canvas.finishPagination()
+        canvas.setFloatingImages([flipped])
+        let page = canvas.firstView
+        let rendered = try XCTUnwrap(page.bitmapImageRepForCachingDisplay(in: page.bounds))
+        page.cacheDisplay(in: page.bounds, to: rendered)
+        let left = try XCTUnwrap(rendered.colorAt(x: 105, y: 140)?.usingColorSpace(.deviceRGB))
+        let right = try XCTUnwrap(rendered.colorAt(x: 155, y: 140)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(left.blueComponent, 0.8)
+        XCTAssertGreaterThan(right.redComponent, 0.8)
+
+        let basePDF = try XCTUnwrap(PDFDocument(data: PDFExporter.data(from: text, settings: PageSettings(), floatingImages: [plain])))
+        let flippedPDF = try XCTUnwrap(PDFDocument(data: PDFExporter.data(from: text, settings: PageSettings(), floatingImages: [flipped])))
+        let base = try XCTUnwrap(PDFImageGeometryInspection.placements(in: basePDF).first)
+        let mirror = try XCTUnwrap(PDFImageGeometryInspection.placements(in: flippedPDF).first)
+        XCTAssertEqual(base.bounds, mirror.bounds)
+        XCTAssertLessThan(base.unitSquareToPDF.a * mirror.unitSquareToPDF.a, 0,
+                          "The PDF must reverse the image's horizontal source axis while retaining its page frame.")
     }
 
     @MainActor

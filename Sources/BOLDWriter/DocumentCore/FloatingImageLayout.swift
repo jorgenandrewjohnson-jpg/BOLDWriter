@@ -57,25 +57,36 @@ enum FloatingImageLayout {
                                    pageGeometry: PageGeometry? = nil) -> FloatingImage {
         var resolved = image
         resolved.pageIndex = pageIndex
+        let physicalGeometry = pageGeometry?.resolvingPhysicalPage(pageIndex + 1)
         if image.anchor == .paragraph || image.anchor == .character,
            let offsetX = image.anchorOffsetX, let offsetY = image.anchorOffsetY {
             switch image.horizontalPositionReference ?? .anchor {
             case .page: resolved.x = offsetX
             case .margins: resolved.x = Double(pageContentOrigin.x) + offsetX
-            case .anchor: resolved.x = Double(origin.x) + offsetX
+            case .leftMargin: resolved.x = offsetX
+            case .rightMargin:
+                if let physicalGeometry { resolved.x = Double(physicalGeometry.contentOrigin.x + physicalGeometry.contentSize.width) + offsetX }
+            case .topMargin, .bottomMargin: break
+            case .anchor:
+                let legacyMargin = image.anchorCoordinateVersion == nil
+                    ? Double(physicalGeometry?.contentOrigin.x ?? pageContentOrigin.x) : 0
+                resolved.x = Double(origin.x) + offsetX + legacyMargin
             case .paragraph, .line: resolved.x = Double((paragraphOrigin ?? origin).x) + offsetX
             case .character: resolved.x = Double(origin.x) + offsetX
             }
             switch image.verticalPositionReference ?? .anchor {
             case .page: resolved.y = offsetY
             case .margins: resolved.y = Double(pageContentOrigin.y) + offsetY
+            case .topMargin: resolved.y = offsetY
+            case .bottomMargin:
+                if let physicalGeometry { resolved.y = Double(physicalGeometry.contentOrigin.y + physicalGeometry.contentSize.height) + offsetY }
+            case .leftMargin, .rightMargin: break
             case .anchor: resolved.y = Double(origin.y) + offsetY
             case .paragraph, .line: resolved.y = Double((paragraphOrigin ?? origin).y) + offsetY
             case .character: resolved.y = Double(origin.y) + offsetY
             }
         }
-        if let pageGeometry {
-            let physicalGeometry = pageGeometry.resolvingPhysicalPage(pageIndex + 1)
+        if let physicalGeometry {
             if let alignment = image.horizontalAlignment {
                 let frameOrigin: CGFloat
                 let frameWidth: CGFloat
@@ -83,6 +94,12 @@ enum FloatingImageLayout {
                 case .margins:
                     frameOrigin = physicalGeometry.contentOrigin.x
                     frameWidth = physicalGeometry.contentSize.width
+                case .leftMargin:
+                    frameOrigin = 0
+                    frameWidth = physicalGeometry.contentOrigin.x
+                case .rightMargin:
+                    frameOrigin = physicalGeometry.contentOrigin.x + physicalGeometry.contentSize.width
+                    frameWidth = physicalGeometry.size.width - frameOrigin
                 case .page, .none:
                     frameOrigin = 0
                     frameWidth = physicalGeometry.size.width
@@ -105,6 +122,12 @@ enum FloatingImageLayout {
                 case .margins:
                     frameOrigin = physicalGeometry.contentOrigin.y
                     frameHeight = physicalGeometry.contentSize.height
+                case .topMargin:
+                    frameOrigin = 0
+                    frameHeight = physicalGeometry.contentOrigin.y
+                case .bottomMargin:
+                    frameOrigin = physicalGeometry.contentOrigin.y + physicalGeometry.contentSize.height
+                    frameHeight = physicalGeometry.size.height - frameOrigin
                 case .page, .none:
                     frameOrigin = 0
                     frameHeight = physicalGeometry.size.height
@@ -260,8 +283,10 @@ enum FloatingImageLayout {
         let cosine = CGFloat(cos(radians)), sine = CGFloat(sin(radians))
         let scale = CGFloat(FloatingImage.WrapPolygon.space)
         let points = polygon.points.map { point -> CGPoint in
-            let x = origin.x + CGFloat(point.x) * CGFloat(image.width) / scale
-            let y = origin.y + CGFloat(point.y) * CGFloat(image.height) / scale
+            let localX = image.isFlippedHorizontally ? scale - CGFloat(point.x) : CGFloat(point.x)
+            let localY = image.isFlippedVertically ? scale - CGFloat(point.y) : CGFloat(point.y)
+            let x = origin.x + localX * CGFloat(image.width) / scale
+            let y = origin.y + localY * CGFloat(image.height) / scale
             let dx = x - center.x, dy = y - center.y
             return CGPoint(x: center.x + dx * cosine - dy * sine,
                            y: center.y + dx * sine + dy * cosine)
@@ -351,8 +376,10 @@ enum FloatingImageLayout {
             for column in 0...sampleWidth {
                 let opaque: Bool
                 if column < sampleWidth, let alphaIndex {
-                    let pixelX = min(cgImage.width - 1, column * cgImage.width / sampleWidth)
-                    let pixelY = min(cgImage.height - 1, row * cgImage.height / sampleHeight)
+                    let sampleX = min(cgImage.width - 1, column * cgImage.width / sampleWidth)
+                    let sampleY = min(cgImage.height - 1, row * cgImage.height / sampleHeight)
+                    let pixelX = image.isFlippedHorizontally ? cgImage.width - 1 - sampleX : sampleX
+                    let pixelY = image.isFlippedVertically ? cgImage.height - 1 - sampleY : sampleY
                     let offset = pixelY * cgImage.bytesPerRow + pixelX * bytesPerPixel + alphaIndex
                     opaque = bytes[offset] > 20
                 } else { opaque = column < sampleWidth }

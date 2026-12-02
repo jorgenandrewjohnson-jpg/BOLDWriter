@@ -102,4 +102,56 @@ final class BookArtworkProjectionTests: XCTestCase {
         }
     }
 
+    func testRealRevelationTextureAndSceneStages(
+    ) throws {
+        guard let input = ProcessInfo.processInfo.environment["BOLD_REVELATION_PROJECT"],
+              let output = ProcessInfo.processInfo.environment["BOLD_ARTWORK_PROOF_DIR"]
+        else {
+            throw XCTSkip("Set BOLD_REVELATION_PROJECT and BOLD_ARTWORK_PROOF_DIR for the opt-in real-project artwork proof.")
+        }
+        struct ProjectArchive: Decodable { let coverProjects: [CoverProject] }
+        let metadataURL = URL(fileURLWithPath: input).appendingPathComponent("metadata.json")
+        let archive = try JSONDecoder().decode(ProjectArchive.self, from: Data(contentsOf: metadataURL))
+        let projectID = ProcessInfo.processInfo.environment["BOLD_REVELATION_PROJECT_ID"]
+        let project = try XCTUnwrap(archive.coverProjects.first { candidate in
+            projectID.map { candidate.id.uuidString.caseInsensitiveCompare($0) == .orderedSame }
+                ?? candidate.name.contains("KDP Hardcover 391 pages")
+        })
+        let directory = URL(fileURLWithPath: output, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func save(_ image: NSImage, _ name: String) throws {
+            let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                .write(to: directory.appendingPathComponent(name + ".png"))
+        }
+
+        try save(try CoverArtwork.render(project, scale: 180), "revelation-full-wrap-raster")
+        let textures = PhysicalBookCoverTextures(project: project, workingLayers: false, previewDPI: 180)
+        try save(try XCTUnwrap(textures.front), "revelation-front-texture")
+        try save(try XCTUnwrap(textures.spine), "revelation-spine-texture")
+        try save(try XCTUnwrap(textures.back), "revelation-back-texture")
+
+        let pageCount = project.kdpHardcoverLayout?.pageCount ?? 391
+        let scene = BookPreviewScene.make(
+            project: project, workingLayers: false, open: false, angle: 0,
+            leftPage: nil, rightPage: 1, pageCount: pageCount, spreadIndex: 0,
+            leftTexture: nil, rightTexture: nil, margins: false, thumbMode: .off,
+            leftPageSettings: PageSettings(), rightPageSettings: PageSettings(),
+            preset: .front, revisionID: UUID(), binding: .hardcover
+        )
+        let view = BookPreviewInteractionView(frame: NSRect(x: 0, y: 0, width: 1200, height: 900))
+        view.scene = scene
+        view.cameraNode = scene.rootNode.childNode(withName: "preview-camera", recursively: true)
+        let cameraState = BookPreviewCameraMath.state(
+            project: project, open: false, preset: .front, focus: .automatic
+        )
+        view.setCamera(cameraState)
+        view.configureCamera(cameraState, projection: .perspective)
+        SCNTransaction.flush()
+        let renderer = SCNRenderer(device: nil, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = view.cameraNode
+        try save(renderer.snapshot(atTime: 0, with: CGSize(width: 1200, height: 900), antialiasingMode: .multisampling4X),
+                 "revelation-front-scene-render")
+    }
 }

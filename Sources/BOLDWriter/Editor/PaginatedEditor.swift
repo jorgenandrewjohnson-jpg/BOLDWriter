@@ -180,7 +180,7 @@ final class PaginatedEditor: NSView {
                     || (newByID[id].map { $0.wrapping != FloatingImage.Wrapping.none } ?? false)
             }
             guard a.wrapping != .none || b.wrapping != .none else { return a.wrapping != b.wrapping }
-            return a.pageIndex != b.pageIndex || a.anchor != b.anchor || a.anchorLocation != b.anchorLocation || a.anchorOffsetX != b.anchorOffsetX || a.anchorOffsetY != b.anchorOffsetY || a.horizontalPositionReference != b.horizontalPositionReference || a.verticalPositionReference != b.verticalPositionReference || a.horizontalAlignment != b.horizontalAlignment || a.verticalAlignment != b.verticalAlignment || a.x != b.x || a.y != b.y || a.width != b.width || a.height != b.height || a.rotationDegrees != b.rotationDegrees || a.wrapping != b.wrapping || a.wrapDistance != b.wrapDistance || a.effectiveWrapDistances != b.effectiveWrapDistances || a.effectiveWrapSide != b.effectiveWrapSide || a.sourceCrop != b.sourceCrop || a.wrapPolygon != b.wrapPolygon
+            return a.pageIndex != b.pageIndex || a.anchor != b.anchor || a.anchorLocation != b.anchorLocation || a.anchorOffsetX != b.anchorOffsetX || a.anchorOffsetY != b.anchorOffsetY || a.horizontalPositionReference != b.horizontalPositionReference || a.verticalPositionReference != b.verticalPositionReference || a.horizontalAlignment != b.horizontalAlignment || a.verticalAlignment != b.verticalAlignment || a.x != b.x || a.y != b.y || a.width != b.width || a.height != b.height || a.rotationDegrees != b.rotationDegrees || a.isFlippedHorizontally != b.isFlippedHorizontally || a.isFlippedVertically != b.isFlippedVertically || a.wrapping != b.wrapping || a.wrapDistance != b.wrapDistance || a.effectiveWrapDistances != b.effectiveWrapDistances || a.effectiveWrapSide != b.effectiveWrapSide || a.sourceCrop != b.sourceCrop || a.wrapPolygon != b.wrapPolygon
         }
         if printLayout, layoutChanged { invalidate(from: 0) }
     }
@@ -211,7 +211,10 @@ final class PaginatedEditor: NSView {
                   a.horizontalAlignment == b.horizontalAlignment,
                   a.verticalAlignment == b.verticalAlignment,
                   a.x == b.x, a.y == b.y, a.width == b.width, a.height == b.height,
-                  a.rotationDegrees == b.rotationDegrees, a.preservesAspectRatio == b.preservesAspectRatio,
+                  a.rotationDegrees == b.rotationDegrees,
+                  a.isFlippedHorizontally == b.isFlippedHorizontally,
+                  a.isFlippedVertically == b.isFlippedVertically,
+                  a.preservesAspectRatio == b.preservesAspectRatio,
                   a.sourceCrop == b.sourceCrop, a.wrapPolygon == b.wrapPolygon,
                   a.wrapping == b.wrapping, a.wrapDistance == b.wrapDistance, a.effectiveWrapDistances == b.effectiveWrapDistances, a.effectiveWrapSide == b.effectiveWrapSide, a.layer == b.layer,
                   a.zOrder == b.zOrder, a.positionLocked == b.positionLocked else { return false }
@@ -299,7 +302,7 @@ final class PaginatedEditor: NSView {
             let anchorRect = anchor == .character
                 ? flow.manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
                 : line
-            let dx = pageGeometry.contentOrigin.x + pageGeometry.columnOriginX(for: columnIndex)
+            let dx = pageGeometry.columnOriginX(for: columnIndex)
             let dy = pageGeometry.contentOrigin.y
             let rect = anchorRect.offsetBy(dx: dx, dy: dy)
             let paragraphRect = line.offsetBy(dx: dx, dy: dy)
@@ -430,6 +433,7 @@ final class PaginatedEditor: NSView {
             ? pages[imagePage].pageGeometry?.contentOrigin ?? .zero : .zero
         image.anchorOffsetX = currentImage.x + Double(coordinateOrigin.x - target.origin.x)
         image.anchorOffsetY = currentImage.y + Double(coordinateOrigin.y - target.origin.y)
+        image.anchorCoordinateVersion = 2
         image.anchor = anchor
         image.anchorLocation = location
         image.pageIndex = target.pageIndex
@@ -454,6 +458,8 @@ final class PaginatedEditor: NSView {
             let transform = NSAffineTransform()
             transform.translateX(by: rect.midX, yBy: rect.midY)
             transform.rotate(byDegrees: image.rotationDegrees)
+            transform.scaleX(by: image.isFlippedHorizontally ? -1 : 1,
+                             yBy: image.isFlippedVertically ? -1 : 1)
             transform.translateX(by: -rect.midX, yBy: -rect.midY)
             transform.concat()
             source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
@@ -548,6 +554,7 @@ final class PaginatedEditor: NSView {
                                                                  geometry: geometry, horizontal: true)
                         if updated[idx].anchor == .paragraph || updated[idx].anchor == .character {
                             updated[idx].horizontalPositionReference = .anchor
+                            updated[idx].anchorCoordinateVersion = 2
                         }
                     }
                     if updated[idx].verticalAlignment != nil {
@@ -628,6 +635,7 @@ final class PaginatedEditor: NSView {
                                                          geometry: geometry, horizontal: true)
                 if next[index].anchor == .paragraph || next[index].anchor == .character {
                     next[index].horizontalPositionReference = .anchor
+                    next[index].anchorCoordinateVersion = 2
                 }
             }
             if next[index].verticalAlignment != nil {

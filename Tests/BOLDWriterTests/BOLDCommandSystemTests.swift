@@ -178,8 +178,8 @@ final class BOLDCommandSystemTests:
                     [
                         "cover",
                         "add-text",
-                        "Sample",
-                        "Book"
+                        "Understanding",
+                        "Revelation"
                     ]
                 )
 
@@ -190,7 +190,7 @@ final class BOLDCommandSystemTests:
 
         XCTAssertEqual(
             action.arguments["text"],
-            "Sample Book"
+            "Understanding Revelation"
         )
     }
 

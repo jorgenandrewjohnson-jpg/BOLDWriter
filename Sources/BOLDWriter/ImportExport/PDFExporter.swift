@@ -1206,6 +1206,8 @@ enum PDFExporter {
             let transform = NSAffineTransform()
             transform.translateX(by: rect.midX, yBy: rect.midY)
             transform.rotate(byDegrees: item.rotationDegrees)
+            transform.scaleX(by: item.isFlippedHorizontally ? -1 : 1,
+                             yBy: item.isFlippedVertically ? -1 : 1)
             transform.translateX(by: -rect.midX, yBy: -rect.midY)
             transform.concat()
             image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1,
@@ -1253,9 +1255,9 @@ enum PDFExporter {
                 let anchorRect = image.anchor == .character
                     ? manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: containers[column])
                     : line
-                let origin = CGPoint(x: geometry.contentOrigin.x + geometry.columnOriginX(for: column) + anchorRect.minX,
+                let origin = CGPoint(x: geometry.columnOriginX(for: column) + anchorRect.minX,
                                      y: geometry.contentOrigin.y + anchorRect.minY)
-                let paragraphOrigin = CGPoint(x: geometry.contentOrigin.x + geometry.columnOriginX(for: column) + line.minX,
+                let paragraphOrigin = CGPoint(x: geometry.columnOriginX(for: column) + line.minX,
                                               y: geometry.contentOrigin.y + line.minY)
                 return FloatingImageLayout.positionedAtAnchor(image, pageIndex: pageIndex, origin: origin,
                                                                pageContentOrigin: geometry.contentOrigin,

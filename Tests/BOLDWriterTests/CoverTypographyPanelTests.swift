@@ -6,7 +6,7 @@ final class CoverTypographyPanelTests: XCTestCase {
     func testCanvasPreviewPreservesExportTextWrappingAndNormalizedInkBounds() throws {
         var project = CoverProject(type: .ebookFront, width: 6, height: 9)
         var layer = CoverLayer(kind: .text, name: "Title", frame: CoverRect(x: 0.1, y: 0.1, width: 0.8, height: 0.3))
-        layer.text = "A BEAUTIFUL\nSAMPLE BOOK"
+        layer.text = "BEST UNDERSTANDING\nREVELATION"
         layer.fontName = "Baskerville-Bold"; layer.fontSize = 90; layer.colorHex = "#000000"
         project.layers = [layer]; project.backgroundHex = "#FFFFFF"
         func inkBounds(scale: Double) throws -> CGRect {
