@@ -5,6 +5,56 @@ import XCTest
 
 final class PersistenceTests: XCTestCase {
     @MainActor
+    func testRecoveryPoolsRotateIndependentlyAndLongUnicodeNamesFitFilesystem() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let source = URL(fileURLWithPath: "/synthetic/" + String(repeating: "書", count: 80) + ".boldwriter")
+        let document = BOLDWriterDocument()
+        let name = ManuscriptRecovery.sourceFolderName(sourceURL: source, sessionID: document.recoverySessionID)
+        XCTAssertLessThanOrEqual(name.utf8.count, 185)
+        let other = URL(fileURLWithPath: "/other/" + source.lastPathComponent)
+        XCTAssertNotEqual(name, ManuscriptRecovery.sourceFolderName(sourceURL: other, sessionID: document.recoverySessionID))
+        var protected: [URL] = []
+        for generation in 1...5 {
+            let text = NSAttributedString(string: "Before \(generation)")
+            let url = try ManuscriptRecovery.save(text: text, metadata: document.metadata,
+                sourceURL: source, sessionID: document.recoverySessionID, root: root, purpose: .beforeReplaceAll)
+            protected.append(url)
+            document.replaceText(with: NSAttributedString(string: "After \(generation)"))
+            XCTAssertNotNil(try document.writeAutomaticRecoveryIfNeeded(sourceURL: source, root: root))
+        }
+        let last = try XCTUnwrap(protected.last)
+        XCTAssertFalse(fm.fileExists(atPath: protected[0].path))
+        XCTAssertFalse(fm.fileExists(atPath: protected[1].path))
+        for url in protected.suffix(3) { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
+        let parent = last.deletingLastPathComponent()
+        XCTAssertEqual(try fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil).count, 3)
+        XCTAssertEqual(try fm.contentsOfDirectory(at: parent.deletingLastPathComponent(), includingPropertiesForKeys: nil).filter { $0.pathExtension == "boldwriter" }.count, 3)
+        let reopened = try BOLDWriterDocument(fileWrapper: FileWrapper(url: last), contentType: .boldWriterDocument)
+        XCTAssertEqual(reopened.text.string, "Before 5")
+    }
+
+    @MainActor
+    func testRecoveryRefusesRedirectedDocumentFolder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let external = root.appendingPathComponent("unrelated")
+        try fm.createDirectory(at: external, withIntermediateDirectories: true)
+        let recovery = root.appendingPathComponent("recovery")
+        try fm.createDirectory(at: recovery, withIntermediateDirectories: true)
+        let doc = BOLDWriterDocument()
+        let source = root.appendingPathComponent("Original.boldwriter")
+        let target = recovery.appendingPathComponent(ManuscriptRecovery.sourceFolderName(sourceURL: source, sessionID: doc.recoverySessionID))
+        try fm.createSymbolicLink(at: target, withDestinationURL: external)
+        doc.replaceText(with: NSAttributedString(string: "Keep my work"))
+        XCTAssertThrowsError(try doc.writeAutomaticRecoveryIfNeeded(sourceURL: source, root: recovery))
+        XCTAssertTrue(try fm.contentsOfDirectory(at: external, includingPropertiesForKeys: nil).isEmpty)
+    }
+
+    @MainActor
     func testAutomaticRecoveryKeepsThreeGenerationsAndNeverChangesOriginal() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

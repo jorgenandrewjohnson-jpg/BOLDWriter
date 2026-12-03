@@ -83,6 +83,38 @@ enum FloatingImageRecovery {
 /// Each successful generation has its own atomic package and older generations
 /// are pruned only after the new package is safely written.
 enum ManuscriptRecovery {
+    enum Purpose {
+        case automatic
+        case beforeReplaceAll
+    }
+
+    // Keep the complete path hash while bounding the display-name component
+    // in UTF-8 bytes, not characters (many manuscript names are multilingual).
+    static func sourceFolderName(sourceURL: URL?, sessionID: UUID) -> String {
+        let identity = sourceURL?.standardizedFileURL.path ?? sessionID.uuidString
+        let digest = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        let fullName = sourceURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
+        var name = ""
+        var bytes = 0
+        for character in fullName.prefix(80) {
+            let count = String(character).utf8.count
+            guard bytes + count <= 120 else { break }
+            name.append(character)
+            bytes += count
+        }
+        if name.isEmpty { name = "Manuscript" }
+        return name + "-" + digest
+    }
+
+    private static func ensureDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink == false else {
+            throw WriterError.message("The manuscript recovery directory is not a regular directory. No checkpoint was written.")
+        }
+    }
+
     static func recoveryRoot(root: URL? = nil) throws -> URL {
         if let root { return root }
         let support = try FileManager.default.url(for: .applicationSupportDirectory,
@@ -93,15 +125,23 @@ enum ManuscriptRecovery {
     }
 
     static func save(text: NSAttributedString, metadata: DocumentMetadata,
-                     sourceURL: URL?, sessionID: UUID, root: URL? = nil) throws -> URL {
+                     sourceURL: URL?, sessionID: UUID, root: URL? = nil,
+                     purpose: Purpose = .automatic) throws -> URL {
         let fm = FileManager.default
         let root = try recoveryRoot(root: root)
-        let identity = sourceURL?.standardizedFileURL.path ?? sessionID.uuidString
-        let digest = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-        let name = String((sourceURL?.deletingPathExtension().lastPathComponent ?? "Untitled").prefix(80))
-        let folder = root.appendingPathComponent(name + "-" + digest, isDirectory: true)
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true,
-                               attributes: [.posixPermissions: 0o700])
+        try ensureDirectory(root)
+        let sourceFolder = root.appendingPathComponent(sourceFolderName(sourceURL: sourceURL, sessionID: sessionID), isDirectory: true)
+        try ensureDirectory(sourceFolder)
+        // Automatic snapshots must never rotate out a pre-operation safety
+        // checkpoint. Retain three generations in each independent pool.
+        let folder: URL
+        switch purpose {
+        case .automatic:
+            folder = sourceFolder
+        case .beforeReplaceAll:
+            folder = sourceFolder.appendingPathComponent("Before Replace All", isDirectory: true)
+            try ensureDirectory(folder)
+        }
         let stamp = String(format: "%020.0f", Date().timeIntervalSince1970 * 1_000_000)
         let destination = folder.appendingPathComponent(stamp + "-" + UUID().uuidString + ".boldwriter", isDirectory: true)
         let package = try BOLDWriterDocument.packageWrapper(text: text, metadata: metadata)

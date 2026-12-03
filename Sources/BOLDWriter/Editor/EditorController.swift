@@ -2845,7 +2845,7 @@ final class EditorController: ObservableObject {
         // the pre-edit state must remain recoverable independently of autosave.
         _ = try ManuscriptRecovery.save(text: document.text, metadata: document.metadata,
                                         sourceURL: sourceURL, sessionID: document.recoverySessionID,
-                                        root: recoveryRoot)
+                                        root: recoveryRoot, purpose: .beforeReplaceAll)
         return replaceMatches(replacements, trackChanges: trackChanges)
     }
 
