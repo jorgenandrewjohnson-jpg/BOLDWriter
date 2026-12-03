@@ -17,7 +17,9 @@ enum PDFFontPreflight {
         for number in 1...document.numberOfPages {
             guard let page = document.page(at: number),
                   let resources = inheritedResources(for: page) else { continue }
-            inspect(resources: resources, pageNumber: number, depth: 0, issues: &issues)
+            var visited: [CGPDFDictionaryRef: Int] = [:]
+            inspect(resources: resources, pageNumber: number, depth: 0,
+                    visited: &visited, issues: &issues)
         }
         return Array(Set(issues)).sorted {
             $0.pageNumber == $1.pageNumber ? $0.fontName < $1.fontName : $0.pageNumber < $1.pageNumber
@@ -27,8 +29,13 @@ enum PDFFontPreflight {
     /// A page can place text inside a Form XObject. Its font dictionary belongs
     /// to the form rather than the page; bound recursion for malformed PDF cycles.
     private static func inspect(resources: CGPDFDictionaryRef, pageNumber: Int, depth: Int,
+                                visited: inout [CGPDFDictionaryRef: Int],
                                 issues: inout [PDFFontEmbeddingIssue]) {
         guard depth < 16 else { return }
+        // Shared resources can be referenced repeatedly, and malformed PDFs
+        // can contain cycles. Revisit only by a shorter path; reset per page.
+        if let previousDepth = visited[resources], previousDepth <= depth { return }
+        visited[resources] = depth
         if let fonts = dictionary(resources, "Font") {
             for key in keys(fonts) {
                 guard let font = dictionary(fonts, key), !isEmbedded(font) else { continue }
@@ -47,7 +54,8 @@ enum PDFFontPreflight {
             guard CGPDFDictionaryGetName(streamDictionary, "Subtype", &subtype),
                   let subtype, String(cString: subtype) == "Form",
                   let formResources = dictionary(streamDictionary, "Resources") else { continue }
-            inspect(resources: formResources, pageNumber: pageNumber, depth: depth + 1, issues: &issues)
+            inspect(resources: formResources, pageNumber: pageNumber, depth: depth + 1,
+                    visited: &visited, issues: &issues)
         }
     }
 

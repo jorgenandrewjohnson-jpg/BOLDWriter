@@ -551,6 +551,65 @@ final class BookHealthCheckTests: XCTestCase {
         XCTAssertTrue(blocked.errors.contains { $0.contains("Missing front photograph") })
     }
 
+    func testExtremePDFImageDPIFormattingDoesNotTrap() {
+        let placement = PDFRasterPlacement(
+            pageNumber: 1, pixelWidth: Int.max, pixelHeight: Int.max,
+            displayedWidthPoints: 0.02, displayedHeightPoints: 0.02)
+        XCTAssertTrue(placement.minimumDPI.isFinite)
+        XCTAssertGreaterThan(placement.minimumDPI, Double(Int.max))
+        XCTAssertEqual(Double(placement.roundedMinimumDPI), placement.minimumDPI.rounded())
+
+        let normal = PDFRasterPlacement(
+            pageNumber: 1, pixelWidth: 300, pixelHeight: 300,
+            displayedWidthPoints: 72, displayedHeightPoints: 72)
+        XCTAssertEqual(normal.roundedMinimumDPI, "300")
+    }
+
+    func testSharedPDFFormFontsAreReportedOnEveryPage() throws {
+        let levels = 12
+        let first = 5
+        let font = first + levels
+        let content = font + 1
+        let resources = "<< /XObject << /A 5 0 R /B 5 0 R /C 5 0 R >> >>"
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources \(resources) /Contents \(content) 0 R >>"
+        var objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            page, page
+        ]
+        for index in 0..<levels {
+            let next = first + index + 1
+            let leaf = index == levels - 1
+            let formResources = leaf
+                ? "<< /Font << /F1 \(font) 0 R >> >>"
+                : "<< /XObject << /A \(next) 0 R /B \(next) 0 R /C \(next) 0 R >> >>"
+            let stream = leaf ? "BT /F1 12 Tf 10 10 Td (Shared proof) Tj ET" : "/A Do"
+            objects.append("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources \(formResources) /Length \(stream.utf8.count) >>\nstream\n\(stream)\nendstream")
+        }
+        objects.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        objects.append("<< /Length 5 >>\nstream\n/A Do\nendstream")
+
+        var pdf = "%PDF-1.4\n"
+        var offsets = [0]
+        for (index, object) in objects.enumerated() {
+            offsets.append(pdf.utf8.count)
+            pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let xref = pdf.utf8.count
+        let size = objects.count + 1
+        pdf += "xref\n0 \(size)\n0000000000 65535 f \n"
+        for offset in offsets.dropFirst() {
+            pdf += String(format: "%010d 00000 n \n", offset)
+        }
+        pdf += "trailer\n<< /Size \(size) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let data = Data(pdf.utf8)
+        XCTAssertEqual(PDFDocument(data: data)?.pageCount, 2)
+        XCTAssertEqual(PDFFontPreflight.unembeddedPageFonts(in: data), [
+            PDFFontEmbeddingIssue(pageNumber: 1, fontName: "Helvetica"),
+            PDFFontEmbeddingIssue(pageNumber: 2, fontName: "Helvetica")
+        ])
+    }
+
     private func proofPDF(pageCount: Int, size: CGSize) throws -> Data {
         let data = NSMutableData()
         var mediaBox = CGRect(origin: .zero, size: size)
