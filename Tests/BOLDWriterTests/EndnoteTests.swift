@@ -56,6 +56,26 @@ final class EndnoteTests: XCTestCase {
         return ZipArchiveWriter.archive(parts.map { ZipEntry(path: $0.key, data: Data($0.value.utf8)) })
     }
 
+    func testOrdinaryFootnotesAndEndnotesEmitNativeTabs() throws {
+        let text = NSMutableAttributedString(string: "Body ", attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        let body = "Left\t\tRight & <text>\n\nNext\t"
+        text.append(Footnotes.marker(Footnote(text: body, location: 0, length: 1), number: 1))
+        text.append(NSAttributedString(string: " and "))
+        text.append(Endnotes.marker(Endnote(text: body, location: 0, length: 1), number: 1))
+        let data = try DOCXExporter.data(from: text, title: "Note whitespace")
+        let parts = Dictionary(uniqueKeysWithValues: try DOCXPackage.entries(in: data).map { ($0.path, $0.data) })
+        for kind in ["footnote", "endnote"] {
+            let xml = try DOCXPackage.xml(XCTUnwrap(parts["word/\(kind)s.xml"]))
+            let note = "//*[local-name()='\(kind)' and @*[local-name()='id']='1']"
+            XCTAssertEqual(try xml.nodes(forXPath: note + "//*[local-name()='tab']").count, 3)
+            XCTAssertEqual(try xml.nodes(forXPath: note + "/*[local-name()='p']").count, 3)
+            XCTAssertFalse(try xml.nodes(forXPath: note + "//*[local-name()='t']").contains { $0.stringValue?.contains("\t") == true })
+        }
+        let imported = try DOCXImporter.text(from: data)
+        XCTAssertEqual(try Footnotes.records(in: imported).map(\.text), [body])
+        XCTAssertEqual(try Endnotes.records(in: imported).map(\.text), [body])
+    }
+
     func testIndependentWordEndnoteImport() throws {
         let text = try DOCXImporter.text(from: fixture())
         XCTAssertEqual(text.string.trimmingCharacters(in: .newlines), "Before1After")
