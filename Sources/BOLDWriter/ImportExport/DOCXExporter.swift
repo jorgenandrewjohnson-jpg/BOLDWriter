@@ -500,9 +500,8 @@ enum DOCXExporter {
                                         ? reference
                                         : ""
                                 )
-                                + "<w:r><w:t xml:space=\"preserve\">"
-                                + xml(value)
-                                + "</w:t></w:r></w:p>"
+                                + revisionRuns(value, deletion: false)
+                                + "</w:p>"
                             }
                             .joined()
                 }
@@ -682,9 +681,8 @@ if !endnotes.isEmpty {
                                         ? reference
                                         : ""
                                 )
-                                + "<w:r><w:t xml:space=\"preserve\">"
-                                + xml(value)
-                                + "</w:t></w:r></w:p>"
+                                + revisionRuns(value, deletion: false)
+                                + "</w:p>"
                             }
                             .joined()
                 }
