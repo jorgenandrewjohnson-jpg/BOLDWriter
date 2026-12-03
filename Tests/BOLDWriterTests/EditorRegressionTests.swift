@@ -870,7 +870,14 @@ final class EditorRegressionTests: XCTestCase {
         XCTAssertTrue(try editor.replaceAllWithRecovery(edits, in: opened, sourceURL: source, recoveryRoot: backups))
         XCTAssertEqual(view.string, "dog dog")
         let folder = try XCTUnwrap(fm.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil).first)
-        let copy = try XCTUnwrap(fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        let protected = folder.appendingPathComponent("Before Replace All", isDirectory: true)
+        let copy = try XCTUnwrap(fm.contentsOfDirectory(at: protected, includingPropertiesForKeys: nil).first)
+        // More than three automatic checkpoints must not evict the pre-edit original.
+        for generation in 1...5 {
+            opened.replaceText(with: self.styledText("dog dog \(generation)"))
+            XCTAssertNotNil(try opened.writeAutomaticRecoveryIfNeeded(sourceURL: source, root: backups))
+        }
+        XCTAssertTrue(fm.fileExists(atPath: copy.path))
         let restored = try BOLDWriterDocument(fileWrapper: FileWrapper(url: copy), contentType: .boldWriterDocument)
         XCTAssertEqual(restored.text.string, "cat cat")
         XCTAssertEqual(restored.metadata.notes, "Preserve this note")
