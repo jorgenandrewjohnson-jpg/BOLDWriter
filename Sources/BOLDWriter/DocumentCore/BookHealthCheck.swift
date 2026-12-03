@@ -110,7 +110,7 @@ struct BookHealthReport: Identifiable, Equatable {
                     severity: .information,
                     title: "PDF image resolution inspected",
                     location: "Manuscript export",
-                    detail: "Measured \(imagePlacements.count) placed raster images\(imagePlacements.count == 10_000 ? " (inspection limit reached)" : "") in the exported PDF. Lowest effective resolution: \(Int(lowest.minimumDPI.rounded())) pixels/in on page \(lowest.pageNumber).",
+                    detail: "Measured \(imagePlacements.count) placed raster images\(imagePlacements.count == 10_000 ? " (inspection limit reached)" : "") in the exported PDF. Lowest effective resolution: \(lowest.roundedMinimumDPI) pixels/in on page \(lowest.pageNumber).",
                     coverProjectID: nil
                 ))
             }
@@ -120,7 +120,7 @@ struct BookHealthReport: Identifiable, Equatable {
                     severity: .warning,
                     title: "Review image resolution",
                     location: "Manuscript page \(image.pageNumber)",
-                    detail: "A \(image.pixelWidth) × \(image.pixelHeight) pixel image is placed at about \(Int(image.minimumDPI.rounded())) pixels/in. It may appear soft in print. Confirm your printer's requirement or place a higher-resolution image at the same size.",
+                    detail: "A \(image.pixelWidth) × \(image.pixelHeight) pixel image is placed at about \(image.roundedMinimumDPI) pixels/in. It may appear soft in print. Confirm your printer's requirement or place a higher-resolution image at the same size.",
                     coverProjectID: nil
                 ))
             }

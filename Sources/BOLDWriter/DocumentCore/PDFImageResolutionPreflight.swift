@@ -11,6 +11,9 @@ struct PDFRasterPlacement: Equatable {
     var horizontalDPI: Double { Double(pixelWidth) * 72 / displayedWidthPoints }
     var verticalDPI: Double { Double(pixelHeight) * 72 / displayedHeightPoints }
     var minimumDPI: Double { min(horizontalDPI, verticalDPI) }
+
+    /// PDF image dimensions may exceed the range of Int after scaling.
+    var roundedMinimumDPI: String { String(format: "%.0f", minimumDPI.rounded()) }
 }
 
 /// Measures image XObjects at their actual PDF draw transforms, including
@@ -23,7 +26,8 @@ enum PDFImageResolutionPreflight {
         guard let provider = CGDataProvider(data: data as CFData),
               let document = CGPDFDocument(provider), document.numberOfPages > 0 else { return [] }
         var placements: [PDFRasterPlacement] = []
-        let table = CGPDFOperatorTableCreate()!
+        guard let table = CGPDFOperatorTableCreate() else { return [] }
+        defer { CGPDFOperatorTableRelease(table) }
         CGPDFOperatorTableSetCallback(table, "q", pdfImageSave)
         CGPDFOperatorTableSetCallback(table, "Q", pdfImageRestore)
         CGPDFOperatorTableSetCallback(table, "cm", pdfImageConcat)
@@ -31,21 +35,29 @@ enum PDFImageResolutionPreflight {
         for number in 1...document.numberOfPages {
             guard placements.count < 10_000, let page = document.page(at: number) else { break }
             let collector = PDFImagePlacementCollector(pageNumber: number)
-            var scan: ((CGPDFContentStreamRef, CGAffineTransform, Int) -> Void)!
-            scan = { stream, transform, depth in
-                let frame = PDFImageScanFrame(stream: stream, transform: transform,
-                                               depth: depth, collector: collector, scan: scan)
-                let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(frame).toOpaque())
-                defer {
-                    CGPDFScannerRelease(scanner)
-                    CGPDFContentStreamRelease(stream)
-                }
-                _ = CGPDFScannerScan(scanner)
-            }
-            scan(CGPDFContentStreamCreateWithPage(page), .identity, 0)
+            scan(stream: CGPDFContentStreamCreateWithPage(page), transform: .identity,
+                 depth: 0, collector: collector, table: table)
             placements.append(contentsOf: collector.placements.prefix(10_000 - placements.count))
         }
         return placements
+    }
+
+    // Use method recursion rather than a closure that strongly captures itself.
+    private static func scan(stream: CGPDFContentStreamRef, transform: CGAffineTransform,
+                             depth: Int, collector: PDFImagePlacementCollector,
+                             table: CGPDFOperatorTableRef) {
+        defer { CGPDFContentStreamRelease(stream) }
+        let frame = PDFImageScanFrame(stream: stream, transform: transform,
+                                      depth: depth, collector: collector,
+                                      scan: { child, matrix, level in
+            scan(stream: child, transform: matrix, depth: level,
+                 collector: collector, table: table)
+        })
+        let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(frame).toOpaque())
+        defer { CGPDFScannerRelease(scanner) }
+        withExtendedLifetime(frame) {
+            _ = CGPDFScannerScan(scanner)
+        }
     }
 }
 
